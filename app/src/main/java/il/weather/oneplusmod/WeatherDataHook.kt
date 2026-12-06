@@ -55,10 +55,14 @@ object WeatherDataHook {
             })
         }
 
+        val cityBeanCls = XposedHelpers.findClassIfExists(CLASS_CITY_BEAN, lpparam.classLoader)
+        val attendCityCls = XposedHelpers.findClassIfExists(CLASS_ATTEND_CITY, lpparam.classLoader)
+        val weatherBeanCls = XposedHelpers.findClassIfExists(CLASS_WEATHER_BEAN, lpparam.classLoader)
+
         XposedBridge.hookAllMethods(dataSourceCls, "processWeatherInfo", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 try {
-                    handleProcessWeatherInfo(param.args)
+                    handleProcessWeatherInfo(param.args, cityBeanCls, attendCityCls, weatherBeanCls)
                 } catch (t: Throwable) {
                     XposedBridge.log("${HookEntry.TAG}: processWeatherInfo hook error: ${t.stackTraceToString()}")
                 }
@@ -68,19 +72,28 @@ object WeatherDataHook {
         XposedBridge.log("${HookEntry.TAG}: Hooked $CLASS_DATA_SOURCE (v1.5.0)")
     }
 
-    private fun handleProcessWeatherInfo(args: Array<Any?>) {
+    private fun handleProcessWeatherInfo(
+        args: Array<Any?>,
+        cityBeanCls: Class<*>?,
+        attendCityCls: Class<*>?,
+        weatherBeanCls: Class<*>?
+    ) {
         val context = AndroidAppHelper.currentApplication() ?: return
 
-        val cityBean = args.firstOrNull { it?.javaClass?.name == CLASS_CITY_BEAN }
-        val attendCity = args.firstOrNull { it?.javaClass?.name == CLASS_ATTEND_CITY }
-        val weatherBean = args.firstOrNull { it?.javaClass?.name == CLASS_WEATHER_BEAN } ?: return
+        val cityBean = args.firstOrNull { it != null && (cityBeanCls?.isInstance(it) == true || it.javaClass.name == CLASS_CITY_BEAN) }
+        val attendCity = args.firstOrNull { it != null && (attendCityCls?.isInstance(it) == true || it.javaClass.name.contains("AttendCity")) }
+        val weatherBean = args.firstOrNull { it != null && (weatherBeanCls?.isInstance(it) == true || it.javaClass.name == CLASS_WEATHER_BEAN) } ?: return
 
-        val cityName = extractNonBlank(cityBean, "cityName")
-            ?: extractNonBlank(attendCity, "cityName")
-            ?: extractNonBlank(cityBean, "placeName")
+        val cityName = extractNonBlank(attendCity, "cityName")
+            ?: extractNonBlank(cityBean, "cityName")
             ?: extractNonBlank(attendCity, "placeName")
-            ?: extractNonBlank(cityBean, "cityNameEn")
+            ?: extractNonBlank(cityBean, "placeName")
+            ?: extractNonBlank(attendCity, "secondaryName")
+            ?: extractNonBlank(cityBean, "secondaryName")
+            ?: extractNonBlank(attendCity, "regionName")
+            ?: extractNonBlank(cityBean, "regionName")
             ?: extractNonBlank(attendCity, "cityNameEn")
+            ?: extractNonBlank(cityBean, "cityNameEn")
             ?: "Unknown"
 
         val cityNameEn = extractNonBlank(cityBean, "cityNameEn")
