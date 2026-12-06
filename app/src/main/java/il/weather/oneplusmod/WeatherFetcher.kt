@@ -284,7 +284,7 @@ object WeatherFetcher {
                 val iter = data.keys()
                 while (iter.hasNext()) {
                     val k = iter.next()
-                    if (k.matches(Regex("\d{4}-\d{2}-\d{2}"))) dayKeys.add(k)
+                    if (k.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) dayKeys.add(k)
                 }
                 dayKeys.sort()
                 for ((idx, dayKey) in dayKeys.withIndex()) {
