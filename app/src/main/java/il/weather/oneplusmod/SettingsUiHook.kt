@@ -126,8 +126,7 @@ if (ModConfig.isIsraelOnly(context)) "החל גם בחו\"ל" else "החל רק 
             val override = ModConfig.getCityOverride(context, c.key)
             val status = override?.labelHe ?: "ברירת מחדל"
             val tag = if (c.isIsrael) "🇮🇱 " else "🌍 "
-            "$tag${c.name}
-$status"
+            "$tag${c.name}n/$status"
         }.toTypedArray()
 
         AlertDialog.Builder(context)
