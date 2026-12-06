@@ -98,7 +98,7 @@ object SettingsUiHook {
                 dialog.dismiss()
             }
             .setNeutralButton(
-                if (ModConfig.isIsraelOnly(context)) "החל גם בחו"ל" else "החל רק בישראל"
+if (ModConfig.isIsraelOnly(context)) "החל גם בחו\"ל" else "החל רק בישראל"
             ) { _, _ ->
                 val next = !ModConfig.isIsraelOnly(context)
                 ModConfig.setIsraelOnly(context, next)
