@@ -302,23 +302,29 @@ object WeatherDataHook {
         }
     }
 
-    private fun extractNonZeroDouble(obj: Any?, field: String): Double? {
+    private fun readProperty(obj: Any?, field: String): Any? {
         if (obj == null) return null
+        val getter = "get" + field.replaceFirstChar { it.uppercaseChar() }
+        // Call Kotlin getter first (essential for CompositionAttendCity which delegates getters to inner entities)
+        try {
+            val v = XposedHelpers.callMethod(obj, getter)
+            if (v != null) return v
+        } catch (_: Throwable) {
+        }
         return try {
-            val v = XposedHelpers.getObjectField(obj, field)
-            val d = (v as? Number)?.toDouble()
-            if (d != null && d != 0.0 && !d.isNaN()) d else null
+            XposedHelpers.getObjectField(obj, field)
         } catch (_: Throwable) {
             null
         }
     }
 
+    private fun extractNonZeroDouble(obj: Any?, field: String): Double? {
+        val v = readProperty(obj, field)
+        val d = (v as? Number)?.toDouble()
+        return if (d != null && d != 0.0 && !d.isNaN()) d else null
+    }
+
     private fun extractNonBlank(obj: Any?, field: String): String? {
-        if (obj == null) return null
-        return try {
-            (XposedHelpers.getObjectField(obj, field) as? String)?.takeIf { it.isNotBlank() }
-        } catch (_: Throwable) {
-            null
-        }
+        return (readProperty(obj, field) as? String)?.takeIf { it.isNotBlank() }
     }
 }

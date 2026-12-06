@@ -422,6 +422,103 @@ object WeatherFetcher {
         }
     }
 
+    data class GeoCityResult(
+        val nameHe: String,
+        val nameEn: String,
+        val region: String,
+        val countryName: String,
+        val countryCode: String,
+        val lat: Double,
+        val lon: Double,
+        val timezone: String
+    )
+
+    fun searchIsraeliCities(query: String): List<GeoCityResult> {
+        val clean = query.trim()
+        if (clean.length < 2) return emptyList()
+        return try {
+            val future = ioExecutor.submit<List<GeoCityResult>> {
+                val encoded = URLEncoder.encode(clean, "UTF-8")
+                val url = "https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=12&language=he&format=json"
+                val body = httpGet(url, timeoutMs = 4000) ?: return@submit emptyList()
+                val root = JSONObject(body)
+                val arr = root.optJSONArray("results") ?: return@submit emptyList()
+                val ilList = mutableListOf<GeoCityResult>()
+                val otherList = mutableListOf<GeoCityResult>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val name = obj.optString("name", "").trim()
+                    if (name.isEmpty()) continue
+                    val lat = obj.optDouble("latitude", 0.0)
+                    val lon = obj.optDouble("longitude", 0.0)
+                    if (lat == 0.0 && lon == 0.0) continue
+                    val cc = obj.optString("country_code", "")
+                    val country = obj.optString("country", if (cc == "IL") "ישראל" else "")
+                    val admin1 = obj.optString("admin1", "")
+                    val tz = obj.optString("timezone", "Asia/Jerusalem")
+                    val item = GeoCityResult(
+                        nameHe = name,
+                        nameEn = name,
+                        region = admin1,
+                        countryName = if (cc == "IL") "ישראל" else country,
+                        countryCode = cc,
+                        lat = lat,
+                        lon = lon,
+                        timezone = tz
+                    )
+                    if (cc.equals("IL", ignoreCase = true) || (lat in 29.40..33.40 && lon in 34.20..35.95)) {
+                        ilList.add(item)
+                    } else if (clean.any { it in '\u0590'..'\u05FF' }) {
+                        otherList.add(item)
+                    }
+                }
+                if (ilList.isNotEmpty()) ilList.take(8) else otherList.take(4)
+            }
+            future.get(4500, TimeUnit.MILLISECONDS)
+        } catch (t: Throwable) {
+            XposedBridge.log("${HookEntry.TAG}: searchIsraeliCities($clean) error: ${t.message}")
+            emptyList()
+        }
+    }
+
+    fun encodeGeoHash(latitude: Double, longitude: Double, precision: Int = 7): String {
+        val base32 = "0123456789bcdefghjkmnpqrstuvwxyz"
+        var latMin = -90.0; var latMax = 90.0
+        var lonMin = -180.0; var lonMax = 180.0
+        var isEven = true
+        var bit = 0
+        var ch = 0
+        val sb = StringBuilder(precision)
+        while (sb.length < precision) {
+            if (isEven) {
+                val mid = (lonMin + lonMax) / 2.0
+                if (longitude >= mid) {
+                    ch = ch or (1 shl (4 - bit))
+                    lonMin = mid
+                } else {
+                    lonMax = mid
+                }
+            } else {
+                val mid = (latMin + latMax) / 2.0
+                if (latitude >= mid) {
+                    ch = ch or (1 shl (4 - bit))
+                    latMin = mid
+                } else {
+                    latMax = mid
+                }
+            }
+            isEven = !isEven
+            if (bit < 4) {
+                bit++
+            } else {
+                sb.append(base32[ch])
+                bit = 0
+                ch = 0
+            }
+        }
+        return sb.toString()
+    }
+
     fun decodeGeoHash(geohash: String?): Pair<Double, Double>? {
         if (geohash.isNullOrBlank()) return null
         val base32 = "0123456789bcdefghjkmnpqrstuvwxyz"
