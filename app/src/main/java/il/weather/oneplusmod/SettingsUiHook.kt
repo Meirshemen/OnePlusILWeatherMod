@@ -2,6 +2,8 @@ package il.weather.oneplusmod
 
 import android.app.AlertDialog
 import android.content.Context
+import android.content.DialogInterface
+import android.util.AttributeSet
 import android.widget.Toast
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
@@ -12,8 +14,15 @@ import java.lang.reflect.Proxy
 object SettingsUiHook {
 
     private const val CLASS_SETTINGS_FRAGMENT = "com.oplus.weather.setting.SettingPreferenceFragment"
-    private const val PREF_KEY_ROOT = "il_weather_mod_root_pref"
+    private const val CLASS_COUI_CATEGORY = "com.coui.appcompat.preference.COUIPreferenceCategory"
+    private const val CLASS_COUI_JUMP_PREF = "com.coui.appcompat.preference.COUIJumpPreference"
+    private const val CLASS_COUI_SWITCH_PREF = "com.coui.appcompat.preference.COUISwitchPreference"
+    private const val CLASS_COUI_DIALOG = "com.coui.appcompat.dialog.COUIAlertDialogBuilder"
+
+    private const val PREF_KEY_CATEGORY = "il_weather_mod_category"
+    private const val PREF_KEY_SOURCE = "il_weather_mod_source_pref"
     private const val PREF_KEY_CITIES = "il_weather_mod_cities_pref"
+    private const val PREF_KEY_IL_ONLY = "il_weather_mod_il_only_pref"
 
     fun install(lpparam: XC_LoadPackage.LoadPackageParam) {
         val fragCls = XposedHelpers.findClassIfExists(CLASS_SETTINGS_FRAGMENT, lpparam.classLoader)
@@ -32,135 +41,333 @@ object SettingsUiHook {
             }
         })
 
-        XposedBridge.log("${HookEntry.TAG}: Hooked $CLASS_SETTINGS_FRAGMENT.onCreatePreferences")
+        // Refresh summaries & city counts whenever Settings resumes
+        XposedBridge.hookAllMethods(fragCls, "onResume", object : XC_MethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                try {
+                    refreshPreferenceSummaries(param.thisObject)
+                } catch (_: Throwable) {
+                }
+            }
+        })
+
+        XposedBridge.log("${HookEntry.TAG}: Hooked $CLASS_SETTINGS_FRAGMENT (COUI native v1.5.0)")
     }
 
     private fun injectPreferences(fragment: Any, classLoader: ClassLoader) {
         val screen = XposedHelpers.callMethod(fragment, "getPreferenceScreen") ?: return
         val context = (XposedHelpers.callMethod(fragment, "getContext") as? Context) ?: return
 
-        if (XposedHelpers.callMethod(screen, "findPreference", PREF_KEY_ROOT) != null) return
+        if (XposedHelpers.callMethod(screen, "findPreference", PREF_KEY_CATEGORY) != null) {
+            refreshPreferenceSummaries(fragment)
+            return
+        }
 
-        val prefCls = XposedHelpers.findClass("androidx.preference.Preference", classLoader)
         val clickListenerIface = XposedHelpers.findClass(
             "androidx.preference.Preference\$OnPreferenceClickListener",
             classLoader
         )
+        val changeListenerIface = XposedHelpers.findClass(
+            "androidx.preference.Preference\$OnPreferenceChangeListener",
+            classLoader
+        )
 
-        val sourcePref = XposedHelpers.newInstance(prefCls, arrayOf(Context::class.java), context)
-        XposedHelpers.callMethod(sourcePref, "setKey", PREF_KEY_ROOT)
-        XposedHelpers.callMethod(sourcePref, "setTitle", "מקור תחזית (IL Weather Mod)")
-        XposedHelpers.callMethod(sourcePref, "setSummary", buildSourceSummary(context))
-        XposedHelpers.callMethod(sourcePref, "setOrder", -20)
+        val category = createCategory(context, classLoader)
+        XposedHelpers.callMethod(category, "setKey", PREF_KEY_CATEGORY)
+        XposedHelpers.callMethod(category, "setTitle", "מקור תחזית")
+        XposedHelpers.callMethod(category, "setOrder", -100)
+        XposedHelpers.callMethod(screen, "addPreference", category)
+
+        val sourcePref = createJumpPreference(context, classLoader)
+        XposedHelpers.callMethod(sourcePref, "setKey", PREF_KEY_SOURCE)
+        XposedHelpers.callMethod(sourcePref, "setTitle", "מקור נתונים ראשי")
         setClickListener(sourcePref, clickListenerIface) {
-            showDefaultSourceDialog(context) {
-                XposedHelpers.callMethod(sourcePref, "setSummary", buildSourceSummary(context))
+            showDefaultSourceDialog(context, classLoader) {
+                refreshPreferenceSummaries(fragment)
             }
         }
-        XposedHelpers.callMethod(screen, "addPreference", sourcePref)
+        XposedHelpers.callMethod(category, "addPreference", sourcePref)
 
-        val citiesPref = XposedHelpers.newInstance(prefCls, arrayOf(Context::class.java), context)
+        val citiesPref = createJumpPreference(context, classLoader)
         XposedHelpers.callMethod(citiesPref, "setKey", PREF_KEY_CITIES)
-        XposedHelpers.callMethod(citiesPref, "setTitle", "בחירת מקור לפי ערים בארץ")
-        XposedHelpers.callMethod(citiesPref, "setSummary", "עדכון אחרון: ${ModConfig.getLastStatus(context)}")
-        XposedHelpers.callMethod(citiesPref, "setOrder", -19)
+        XposedHelpers.callMethod(citiesPref, "setTitle", "בחירת מקור לפי עיר")
+        XposedHelpers.callMethod(citiesPref, "setSummary", "התאמה אישית לכל עיר בארץ")
         setClickListener(citiesPref, clickListenerIface) {
-            showCitiesDialog(context)
+            showCitiesDialog(context, classLoader) {
+                refreshPreferenceSummaries(fragment)
+            }
         }
-        XposedHelpers.callMethod(screen, "addPreference", citiesPref)
+        XposedHelpers.callMethod(category, "addPreference", citiesPref)
+
+        val ilOnlyPref = createSwitchPreference(context, classLoader)
+        XposedHelpers.callMethod(ilOnlyPref, "setKey", PREF_KEY_IL_ONLY)
+        XposedHelpers.callMethod(ilOnlyPref, "setTitle", "החל רק על ערים בישראל")
+        XposedHelpers.callMethod(ilOnlyPref, "setSummary", "ערים בחו\"ל יישארו על המקור המקורי")
+        setChangeListener(ilOnlyPref, changeListenerIface) { newVal ->
+            val enabled = (newVal as? Boolean) ?: true
+            ModConfig.setIsraelOnly(context, enabled)
+            WeatherFetcher.clearCache()
+            val msg = if (enabled) "פעיל רק לערים בישראל" else "פעיל לכל הערים"
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            true
+        }
+        XposedHelpers.callMethod(category, "addPreference", ilOnlyPref)
+
+        refreshPreferenceSummaries(fragment)
     }
 
-    private fun buildSourceSummary(context: Context): String {
-        val mode = ModConfig.getDefaultMode(context).labelHe
-        val scope = if (ModConfig.isIsraelOnly(context)) "רק בישראל" else "כל הערים"
-        return "$mode • $scope"
+    private fun refreshPreferenceSummaries(fragment: Any) {
+        val screen = XposedHelpers.callMethod(fragment, "getPreferenceScreen") ?: return
+        val context = (XposedHelpers.callMethod(fragment, "getContext") as? Context) ?: return
+
+        val sourcePref = XposedHelpers.callMethod(screen, "findPreference", PREF_KEY_SOURCE)
+        if (sourcePref != null) {
+            XposedHelpers.callMethod(sourcePref, "setSummary", ModConfig.getLastStatus(context))
+            setAssignmentSafe(sourcePref, ModConfig.getDefaultMode(context).shortHe)
+        }
+
+        val citiesPref = XposedHelpers.callMethod(screen, "findPreference", PREF_KEY_CITIES)
+        if (citiesPref != null) {
+            val count = ModConfig.getKnownCities(context).size
+            val label = when (count) {
+                0 -> "רענן עיר"
+                1 -> "עיר אחת"
+                else -> "$count ערים"
+            }
+            setAssignmentSafe(citiesPref, label)
+        }
+
+        val ilOnlyPref = XposedHelpers.callMethod(screen, "findPreference", PREF_KEY_IL_ONLY)
+        if (ilOnlyPref != null) {
+            XposedHelpers.callMethod(ilOnlyPref, "setChecked", ModConfig.isIsraelOnly(context))
+        }
     }
 
-    private fun showDefaultSourceDialog(context: Context, onUpdated: () -> Unit) {
+    private fun createCategory(context: Context, classLoader: ClassLoader): Any {
+        val couiCat = XposedHelpers.findClassIfExists(CLASS_COUI_CATEGORY, classLoader)
+        if (couiCat != null) {
+            return XposedHelpers.newInstance(
+                couiCat,
+                arrayOf(Context::class.java, AttributeSet::class.java),
+                context,
+                null
+            )
+        }
+        val fallback = XposedHelpers.findClass("androidx.preference.PreferenceCategory", classLoader)
+        return XposedHelpers.newInstance(fallback, arrayOf(Context::class.java), context)
+    }
+
+    private fun createJumpPreference(context: Context, classLoader: ClassLoader): Any {
+        val couiJump = XposedHelpers.findClassIfExists(CLASS_COUI_JUMP_PREF, classLoader)
+        if (couiJump != null) {
+            return XposedHelpers.newInstance(couiJump, arrayOf(Context::class.java), context)
+        }
+        val fallback = XposedHelpers.findClass("androidx.preference.Preference", classLoader)
+        return XposedHelpers.newInstance(fallback, arrayOf(Context::class.java), context)
+    }
+
+    private fun createSwitchPreference(context: Context, classLoader: ClassLoader): Any {
+        val couiSwitch = XposedHelpers.findClassIfExists(CLASS_COUI_SWITCH_PREF, classLoader)
+        if (couiSwitch != null) {
+            return XposedHelpers.newInstance(couiSwitch, arrayOf(Context::class.java), context)
+        }
+        val fallback = XposedHelpers.findClass("androidx.preference.SwitchPreference", classLoader)
+        return XposedHelpers.newInstance(fallback, arrayOf(Context::class.java), context)
+    }
+
+    private fun setAssignmentSafe(pref: Any, text: CharSequence) {
+        try {
+            XposedHelpers.callMethod(pref, "setAssignment", text)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun showDefaultSourceDialog(context: Context, classLoader: ClassLoader, onUpdated: () -> Unit) {
         val modes = WeatherSourceMode.entries.toTypedArray()
-        val labels = modes.map { it.labelHe }.toTypedArray()
-        val currentIdx = modes.indexOf(ModConfig.getDefaultMode(context)).coerceAtLeast(0)
+        val current = ModConfig.getDefaultMode(context)
+        val labels: Array<CharSequence> = modes.map { mode ->
+            val mark = if (mode == current) "✓  " else "     "
+            "$mark${mode.labelHe}"
+        }.toTypedArray()
 
-        AlertDialog.Builder(context)
-            .setTitle("מקור נתוני מזג אוויר")
-            .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
-                ModConfig.setDefaultMode(context, modes[which])
-                WeatherFetcher.clearCache()
-                onUpdated()
-                Toast.makeText(context, "המקור עודכן — משוך למטה לרענון התחזית", Toast.LENGTH_SHORT).show()
-                dialog.dismiss()
-            }
-            .setNeutralButton(
-                if (ModConfig.isIsraelOnly(context)) "החל גם בחו\"ל" else "החל רק בישראל"
-            ) { _, _ ->
-                val next = !ModConfig.isIsraelOnly(context)
-                ModConfig.setIsraelOnly(context, next)
-                WeatherFetcher.clearCache()
-                onUpdated()
-                val msg = if (next) "המודול פעיל רק לערים בישראל" else "המודול פעיל לכל הערים"
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-            }
-            .setNegativeButton("סגור", null)
-            .show()
+        showCouiItemsDialog(
+            context = context,
+            classLoader = classLoader,
+            title = "מקור נתונים ראשי",
+            items = labels
+        ) { which ->
+            ModConfig.setDefaultMode(context, modes[which])
+            WeatherFetcher.clearCache()
+            onUpdated()
+            Toast.makeText(context, "נבחר: ${modes[which].shortHe} — בצע רענון", Toast.LENGTH_SHORT).show()
+        }
     }
 
-    private fun showCitiesDialog(context: Context) {
+    private fun showCitiesDialog(context: Context, classLoader: ClassLoader, onUpdated: () -> Unit) {
         val cities = ModConfig.getKnownCities(context)
         if (cities.isEmpty()) {
-            AlertDialog.Builder(context)
-                .setTitle("ערים שזוהו באפליקציה")
-                .setMessage("עדיין לא נרשמו ערים. חזור למסך הראשי, בצע רענון (משיכה למטה) לערים שלך, ואז חזור לכאן כדי לכוון כל עיר בנפרד.")
-                .setPositiveButton("הבנתי", null)
-                .show()
+            showCouiMessageDialog(
+                context = context,
+                classLoader = classLoader,
+                title = "בחירת מקור לפי עיר",
+                message = "עדיין לא נרשמו ערים. חזור למסך הראשי, משוך למטה לרענון בכל עיר, ואז חזור לכאן."
+            )
             return
         }
 
-        val items = cities.map { c ->
+        val items: Array<CharSequence> = cities.map { c ->
             val override = ModConfig.getCityOverride(context, c.key)
-            val status = override?.labelHe ?: "ברירת מחדל"
-            val tag = if (c.isIsrael) "🇮🇱 " else "🌍 "
-            "$tag${c.name}\n$status"
+            val status = override?.shortHe ?: "ברירת מחדל"
+            val flag = if (c.isIsrael) "🇮🇱" else "🌍"
+            "$flag  ${c.name}  •  $status"
         }.toTypedArray()
 
-        AlertDialog.Builder(context)
-            .setTitle("בחירת מקור לפי עיר")
-            .setItems(items) { _, index ->
-                showSingleCityModeDialog(context, cities[index])
+        showCouiItemsDialog(
+            context = context,
+            classLoader = classLoader,
+            title = "בחירת מקור לפי עיר",
+            items = items,
+            positiveLabel = "נקה רשימה",
+            onPositive = {
+                ModConfig.clearKnownCities(context)
+                WeatherFetcher.clearCache()
+                onUpdated()
+                Toast.makeText(context, "רשימת הערים אופסה", Toast.LENGTH_SHORT).show()
             }
-            .setNegativeButton("סגור", null)
-            .show()
+        ) { index ->
+            showSingleCityModeDialog(context, classLoader, cities[index], onUpdated)
+        }
     }
 
-    private fun showSingleCityModeDialog(context: Context, city: KnownCity) {
-        val options = arrayOf(
-            "לפי ברירת המחדל (${ModConfig.getDefaultMode(context).labelHe})",
-            WeatherSourceMode.IMS_HYBRID.labelHe,
-            WeatherSourceMode.OPEN_METEO.labelHe,
-            WeatherSourceMode.ORIGINAL.labelHe
-        )
+    private fun showSingleCityModeDialog(
+        context: Context,
+        classLoader: ClassLoader,
+        city: KnownCity,
+        onUpdated: () -> Unit
+    ) {
         val current = ModConfig.getCityOverride(context, city.key)
-        val checkedIdx = when (current) {
-            null -> 0
-            WeatherSourceMode.IMS_HYBRID -> 1
-            WeatherSourceMode.OPEN_METEO -> 2
-            WeatherSourceMode.ORIGINAL -> 3
+        val defaultShort = ModConfig.getDefaultMode(context).shortHe
+        val items: Array<CharSequence> = arrayOf(
+            "${if (current == null) "✓  " else "     "}ברירת מחדל ($defaultShort)",
+            "${if (current == WeatherSourceMode.IMS_HYBRID) "✓  " else "     "}${WeatherSourceMode.IMS_HYBRID.labelHe}",
+            "${if (current == WeatherSourceMode.OPEN_METEO) "✓  " else "     "}${WeatherSourceMode.OPEN_METEO.labelHe}",
+            "${if (current == WeatherSourceMode.ORIGINAL) "✓  " else "     "}${WeatherSourceMode.ORIGINAL.labelHe}"
+        )
+
+        showCouiItemsDialog(
+            context = context,
+            classLoader = classLoader,
+            title = city.name,
+            items = items
+        ) { which ->
+            val newMode = when (which) {
+                1 -> WeatherSourceMode.IMS_HYBRID
+                2 -> WeatherSourceMode.OPEN_METEO
+                3 -> WeatherSourceMode.ORIGINAL
+                else -> null
+            }
+            ModConfig.setCityOverride(context, city.key, newMode)
+            WeatherFetcher.clearCache()
+            onUpdated()
+            val label = newMode?.shortHe ?: "ברירת מחדל"
+            Toast.makeText(context, "${city.name}: $label — בצע רענון", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showCouiItemsDialog(
+        context: Context,
+        classLoader: ClassLoader,
+        title: String,
+        items: Array<CharSequence>,
+        positiveLabel: String? = null,
+        onPositive: (() -> Unit)? = null,
+        onSelect: (Int) -> Unit
+    ) {
+        val listener = DialogInterface.OnClickListener { dialog, which ->
+            onSelect(which)
+            dialog.dismiss()
+        }
+        val posListener = if (onPositive != null) {
+            DialogInterface.OnClickListener { dialog, _ ->
+                onPositive()
+                dialog.dismiss()
+            }
+        } else null
+
+        try {
+            val builderCls = XposedHelpers.findClassIfExists(CLASS_COUI_DIALOG, classLoader)
+            if (builderCls != null) {
+                val builder = XposedHelpers.newInstance(builderCls, arrayOf(Context::class.java), context)
+                XposedHelpers.callMethod(builder, "setTitle", arrayOf(CharSequence::class.java), title)
+                XposedHelpers.callMethod(
+                    builder,
+                    "setItems",
+                    arrayOf(Array<CharSequence>::class.java, DialogInterface.OnClickListener::class.java),
+                    items,
+                    listener
+                )
+                if (positiveLabel != null && posListener != null) {
+                    XposedHelpers.callMethod(
+                        builder,
+                        "setPositiveButton",
+                        arrayOf(CharSequence::class.java, DialogInterface.OnClickListener::class.java),
+                        positiveLabel,
+                        posListener
+                    )
+                }
+                XposedHelpers.callMethod(
+                    builder,
+                    "setNegativeButton",
+                    arrayOf(CharSequence::class.java, DialogInterface.OnClickListener::class.java),
+                    "ביטול",
+                    null
+                )
+                XposedHelpers.callMethod(builder, "show")
+                return
+            }
+        } catch (t: Throwable) {
+            XposedBridge.log("${HookEntry.TAG}: COUIAlertDialogBuilder fallback: ${t.message}")
+        }
+
+        val fallback = AlertDialog.Builder(context)
+            .setTitle(title)
+            .setItems(items, listener)
+            .setNegativeButton("ביטול", null)
+        if (positiveLabel != null && posListener != null) {
+            fallback.setPositiveButton(positiveLabel, posListener)
+        }
+        fallback.show()
+    }
+
+    private fun showCouiMessageDialog(
+        context: Context,
+        classLoader: ClassLoader,
+        title: String,
+        message: String
+    ) {
+        try {
+            val builderCls = XposedHelpers.findClassIfExists(CLASS_COUI_DIALOG, classLoader)
+            if (builderCls != null) {
+                val builder = XposedHelpers.newInstance(builderCls, arrayOf(Context::class.java), context)
+                XposedHelpers.callMethod(builder, "setTitle", arrayOf(CharSequence::class.java), title)
+                XposedHelpers.callMethod(builder, "setMessage", arrayOf(CharSequence::class.java), message)
+                XposedHelpers.callMethod(
+                    builder,
+                    "setPositiveButton",
+                    arrayOf(CharSequence::class.java, DialogInterface.OnClickListener::class.java),
+                    "הבנתי",
+                    null
+                )
+                XposedHelpers.callMethod(builder, "show")
+                return
+            }
+        } catch (_: Throwable) {
         }
 
         AlertDialog.Builder(context)
-            .setTitle(city.name)
-            .setSingleChoiceItems(options, checkedIdx) { dialog, which ->
-                val newMode = when (which) {
-                    1 -> WeatherSourceMode.IMS_HYBRID
-                    2 -> WeatherSourceMode.OPEN_METEO
-                    3 -> WeatherSourceMode.ORIGINAL
-                    else -> null
-                }
-                ModConfig.setCityOverride(context, city.key, newMode)
-                WeatherFetcher.clearCache()
-                Toast.makeText(context, "עודכן עבור ${city.name} — בצע רענון באפליקציה", Toast.LENGTH_SHORT).show()
-                dialog.dismiss()
-            }
-            .setNegativeButton("ביטול", null)
+            .setTitle(title)
+            .setMessage(message)
+            .setPositiveButton("הבנתי", null)
             .show()
     }
 
@@ -177,5 +384,19 @@ object SettingsUiHook {
             }
         }
         XposedHelpers.callMethod(pref, "setOnPreferenceClickListener", proxy)
+    }
+
+    private fun setChangeListener(pref: Any, listenerIface: Class<*>, onChange: (Any?) -> Boolean) {
+        val proxy = Proxy.newProxyInstance(
+            listenerIface.classLoader,
+            arrayOf(listenerIface)
+        ) { _, method, args ->
+            if (method.name == "onPreferenceChange") {
+                onChange(args?.getOrNull(1))
+            } else {
+                false
+            }
+        }
+        XposedHelpers.callMethod(pref, "setOnPreferenceChangeListener", proxy)
     }
 }

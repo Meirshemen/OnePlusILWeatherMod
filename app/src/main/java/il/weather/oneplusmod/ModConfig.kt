@@ -4,10 +4,10 @@ import android.content.Context
 import android.content.SharedPreferences
 import org.json.JSONObject
 
-enum class WeatherSourceMode(val key: String, val labelHe: String) {
-    IMS_HYBRID("ims_hybrid", "הכי מדויק לישראל (IMS + ECMWF)"),
-    OPEN_METEO("open_meteo", "Open-Meteo (ECMWF / ICON)"),
-    ORIGINAL("original", "מקור מקורי (OnePlus)");
+enum class WeatherSourceMode(val key: String, val labelHe: String, val shortHe: String) {
+    IMS_HYBRID("ims_hybrid", "השירות המטאורולוגי (IMS) + ECMWF", "IMS + ECMWF"),
+    OPEN_METEO("open_meteo", "Open-Meteo (ECMWF / ICON)", "Open-Meteo"),
+    ORIGINAL("original", "מקור מקורי (OnePlus)", "OnePlus");
 
     companion object {
         fun fromKey(key: String?): WeatherSourceMode =
@@ -107,7 +107,7 @@ object ModConfig {
     }
 
     fun recordCity(context: Context, city: KnownCity) {
-        if (city.key.isBlank() || city.name.isBlank()) return
+        if (city.key.isBlank() || city.name.isBlank() || city.name == "Unknown") return
         val p = prefs(context)
         val raw = p.getString(KEY_KNOWN_CITIES, "{}") ?: "{}"
         val json = try { JSONObject(raw) } catch (_: Throwable) { JSONObject() }
@@ -119,6 +119,13 @@ object ModConfig {
         }
         json.put(city.key, entry)
         p.edit().putString(KEY_KNOWN_CITIES, json.toString()).apply()
+    }
+
+    fun clearKnownCities(context: Context) {
+        prefs(context).edit()
+            .remove(KEY_KNOWN_CITIES)
+            .remove(KEY_CITY_OVERRIDES)
+            .apply()
     }
 
     fun getKnownCities(context: Context): List<KnownCity> {

@@ -11,8 +11,8 @@ android {
         applicationId = "il.weather.oneplusmod"
         minSdk = 31
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 6
+        versionName = "1.5.0"
     }
 
     buildTypes {

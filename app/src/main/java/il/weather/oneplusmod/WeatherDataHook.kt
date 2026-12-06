@@ -1,6 +1,8 @@
 package il.weather.oneplusmod
 
+import android.app.ActivityManager
 import android.app.AndroidAppHelper
+import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
@@ -8,6 +10,10 @@ import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 object WeatherDataHook {
@@ -19,6 +25,7 @@ object WeatherDataHook {
     private const val CLASS_WEATHER_BEAN = "com.oplus.weather.service.network.WeatherInfoBean"
 
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var activeToast: Toast? = null
 
     fun install(lpparam: XC_LoadPackage.LoadPackageParam) {
         val dataSourceCls = XposedHelpers.findClassIfExists(CLASS_DATA_SOURCE, lpparam.classLoader)
@@ -40,6 +47,8 @@ object WeatherDataHook {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     try {
                         XposedHelpers.setBooleanField(param.thisObject, "forceUpdate", true)
+                        val md5Map = XposedHelpers.getObjectField(param.thisObject, "paramsMd5") as? MutableMap<*, *>
+                        md5Map?.clear()
                     } catch (_: Throwable) {
                     }
                 }
@@ -56,7 +65,7 @@ object WeatherDataHook {
             }
         })
 
-        XposedBridge.log("${HookEntry.TAG}: Hooked $CLASS_DATA_SOURCE (processWeatherInfo + MD5 bypass)")
+        XposedBridge.log("${HookEntry.TAG}: Hooked $CLASS_DATA_SOURCE (v1.5.0)")
     }
 
     private fun handleProcessWeatherInfo(args: Array<Any?>) {
@@ -66,29 +75,60 @@ object WeatherDataHook {
         val attendCity = args.firstOrNull { it?.javaClass?.name == CLASS_ATTEND_CITY }
         val weatherBean = args.firstOrNull { it?.javaClass?.name == CLASS_WEATHER_BEAN } ?: return
 
-        val lat = extractDouble(cityBean, "latitude")
-            ?: extractDouble(attendCity, "latitude")
-            ?: return
-        val lon = extractDouble(cityBean, "longitude")
-            ?: extractDouble(attendCity, "longitude")
-            ?: return
-        if (lat == 0.0 && lon == 0.0) return
-
-        val cityName = extractString(cityBean, "cityName")
-            ?: extractString(attendCity, "cityName")
-            ?: extractString(cityBean, "cityNameEn")
-            ?: extractString(attendCity, "cityNameEn")
+        val cityName = extractNonBlank(cityBean, "cityName")
+            ?: extractNonBlank(attendCity, "cityName")
+            ?: extractNonBlank(cityBean, "placeName")
+            ?: extractNonBlank(attendCity, "placeName")
+            ?: extractNonBlank(cityBean, "cityNameEn")
+            ?: extractNonBlank(attendCity, "cityNameEn")
             ?: "Unknown"
 
-        val countryCode = extractString(attendCity, "countryCode")
-            ?: extractString(cityBean, "countryID")
-        val countryName = extractString(cityBean, "countryName")
-            ?: extractString(attendCity, "countryName")
-            ?: extractString(cityBean, "countryEnName")
+        val cityNameEn = extractNonBlank(cityBean, "cityNameEn")
+            ?: extractNonBlank(attendCity, "cityNameEn")
+            ?: extractNonBlank(cityBean, "enName")
+            ?: extractNonBlank(attendCity, "cityName")
+            ?: cityName
 
-        val cityKey = extractString(cityBean, "locationKey")
-            ?: extractString(attendCity, "locationKey")
-            ?: "${lat}_${lon}"
+        var countryCode = extractNonBlank(attendCity, "countryCode")
+            ?: extractNonBlank(cityBean, "countryID")
+        val countryName = extractNonBlank(cityBean, "countryName")
+            ?: extractNonBlank(attendCity, "countryName")
+            ?: extractNonBlank(cityBean, "countryEnName")
+
+        // 1. Try non-zero latitude/longitude from CityInfoBean, then IAttendCity
+        var lat = extractNonZeroDouble(cityBean, "latitude")
+            ?: extractNonZeroDouble(attendCity, "latitude")
+        var lon = extractNonZeroDouble(cityBean, "longitude")
+            ?: extractNonZeroDouble(attendCity, "longitude")
+
+        // 2. Fallback: decode geoHash (often populated for manually added cities)
+        if (lat == null || lon == null) {
+            val gh = extractNonBlank(cityBean, "geoHash") ?: extractNonBlank(attendCity, "geoHash")
+            val decoded = WeatherFetcher.decodeGeoHash(gh)
+            if (decoded != null) {
+                lat = decoded.first
+                lon = decoded.second
+            }
+        }
+
+        // 3. Fallback: geocode by city name via Open-Meteo Geocoding API (handles Hebrew & "District" names)
+        if (lat == null || lon == null) {
+            val geo = WeatherFetcher.geocodeCity(cityNameEn) ?: WeatherFetcher.geocodeCity(cityName)
+            if (geo != null) {
+                lat = geo.first
+                lon = geo.second
+                if (countryCode == null) countryCode = geo.third
+            }
+        }
+
+        if (lat == null || lon == null) {
+            XposedBridge.log("${HookEntry.TAG}: [$cityName] could not resolve coordinates, skipping")
+            return
+        }
+
+        val cityKey = extractNonBlank(cityBean, "locationKey")
+            ?: extractNonBlank(attendCity, "locationKey")
+            ?: String.format(Locale.US, "%.2f_%.2f", lat, lon)
 
         val inIsrael = ModConfig.isInIsrael(lat, lon, countryCode, countryName)
         ModConfig.recordCity(context, KnownCity(cityKey, cityName, lat, lon, inIsrael))
@@ -97,7 +137,7 @@ object WeatherDataHook {
         if (mode == WeatherSourceMode.ORIGINAL) {
             val status = "$cityName: מקור מקורי (OnePlus)"
             ModConfig.setLastStatus(context, status)
-            showToast(context, status)
+            showForegroundToast(context, status)
             XposedBridge.log("${HookEntry.TAG}: [$cityName] using ORIGINAL OnePlus source")
             return
         }
@@ -113,16 +153,33 @@ object WeatherDataHook {
         patchWeatherInfoBean(weatherBean, forecast)
         val status = "$cityName: ${forecast.sourceName} (${forecast.current.tempC.roundToInt()}°)"
         ModConfig.setLastStatus(context, status)
-        showToast(context, status)
+        showForegroundToast(context, status)
         XposedBridge.log("${HookEntry.TAG}: [$cityName] patched with ${forecast.sourceName} (temp=${forecast.current.tempC}C)")
     }
 
-    private fun showToast(context: android.content.Context, msg: String) {
+    /**
+     * Only shows Toast when OnePlus Weather is in the foreground (never during background widget syncs),
+     * and cancels any previous queued Toast so multi-city refresh stays clean.
+     */
+    private fun showForegroundToast(context: Context, msg: String) {
+        if (!isAppInForeground()) return
         mainHandler.post {
             try {
-                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                activeToast?.cancel()
+                activeToast = Toast.makeText(context, msg, Toast.LENGTH_SHORT)
+                activeToast?.show()
             } catch (_: Throwable) {
             }
+        }
+    }
+
+    private fun isAppInForeground(): Boolean {
+        return try {
+            val info = ActivityManager.RunningAppProcessInfo()
+            ActivityManager.getMyMemoryState(info)
+            info.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+        } catch (_: Throwable) {
+            false
         }
     }
 
@@ -147,22 +204,28 @@ object WeatherDataHook {
             XposedHelpers.setObjectField(observe, "weatherIcon", Integer.valueOf(c.weatherCode))
             XposedHelpers.setObjectField(observe, "localWeatherCode", c.weatherCode.toString())
 
-            // Match OnePlus's timestamp unit (seconds vs millis) so "updated X mins ago" shows fresh time
             val origTs = XposedHelpers.getObjectField(observe, "forecastTimeSeconds") as? Long
             val tsVal = if (origTs != null && origTs > 10_000_000_000L) nowSec * 1000L else nowSec
             XposedHelpers.setObjectField(observe, "forecastTimeSeconds", java.lang.Long.valueOf(tsVal))
         }
 
-        // 2. Patch HourlyForecastInfoBean (list of HourlyForecastBean)
+        // 2. Patch HourlyForecastInfoBean aligned by timestamp (falls back to index)
         val hourlyInfo = XposedHelpers.getObjectField(summary, "hourlyForecast")
         if (hourlyInfo != null) {
             @Suppress("UNCHECKED_CAST")
             val existingHourly = XposedHelpers.getObjectField(hourlyInfo, "hourlyForecast") as? List<Any?>
             if (!existingHourly.isNullOrEmpty() && forecast.hourly.isNotEmpty()) {
-                val count = minOf(existingHourly.size, forecast.hourly.size)
-                for (i in 0 until count) {
+                for (i in existingHourly.indices) {
                     val bean = existingHourly[i] ?: continue
-                    val h = forecast.hourly[i]
+                    val beanTimeRaw = XposedHelpers.getObjectField(bean, "time") as? Long
+                    val beanTimeSec = beanTimeRaw?.let { if (it > 10_000_000_000L) it / 1000L else it }
+                    val h = if (beanTimeSec != null) {
+                        forecast.hourly.minByOrNull { abs(it.timeSec - beanTimeSec) }
+                            ?.takeIf { abs(it.timeSec - beanTimeSec) <= 3600L }
+                    } else {
+                        null
+                    } ?: forecast.hourly.getOrNull(i) ?: continue
+
                     XposedHelpers.setObjectField(bean, "temp", java.lang.Double.valueOf(h.tempC))
                     XposedHelpers.setObjectField(bean, "relativeHumidity", Integer.valueOf(h.humidity))
                     XposedHelpers.setIntField(bean, "precipitationProbability", h.precipProb)
@@ -179,16 +242,26 @@ object WeatherDataHook {
             }
         }
 
-        // 3. Patch DailyForecastInfoBean (list of DailyForecastBean)
+        // 3. Patch DailyForecastInfoBean aligned by calendar date (falls back to index)
         val dailyInfo = XposedHelpers.getObjectField(summary, "dailyForecast")
         if (dailyInfo != null) {
             @Suppress("UNCHECKED_CAST")
             val existingDaily = XposedHelpers.getObjectField(dailyInfo, "dailyForecast") as? List<Any?>
             if (!existingDaily.isNullOrEmpty() && forecast.daily.isNotEmpty()) {
-                val count = minOf(existingDaily.size, forecast.daily.size)
-                for (i in 0 until count) {
+                val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                val dailyByDate = forecast.daily.associateBy { dayFmt.format(Date(it.timeSec * 1000L)) }
+
+                for (i in existingDaily.indices) {
                     val bean = existingDaily[i] ?: continue
-                    val d = forecast.daily[i]
+                    val beanTimeRaw = XposedHelpers.getObjectField(bean, "time") as? Long
+                    val beanDateStr = beanTimeRaw?.let {
+                        val ms = if (it > 10_000_000_000L) it else it * 1000L
+                        dayFmt.format(Date(ms))
+                    }
+                    val d = (if (beanDateStr != null) dailyByDate[beanDateStr] else null)
+                        ?: forecast.daily.getOrNull(i)
+                        ?: continue
+
                     XposedHelpers.setObjectField(bean, "tempMax", java.lang.Double.valueOf(d.tempMaxC))
                     XposedHelpers.setObjectField(bean, "tempMin", java.lang.Double.valueOf(d.tempMinC))
                     XposedHelpers.setObjectField(bean, "dayCode", Integer.valueOf(d.weatherCode))
@@ -203,7 +276,6 @@ object WeatherDataHook {
                     XposedHelpers.setObjectField(bean, "dayWindPower", Integer.valueOf(WeatherCodeMapper.windKmhToBeaufort(d.windSpeedKmh.toDouble())))
                     XposedHelpers.setObjectField(bean, "uvIndex", Integer.valueOf(d.uvIndex))
 
-                    // Auto-detect milliseconds vs seconds for sunriseTime / sunsetTime
                     val origSunrise = XposedHelpers.getObjectField(bean, "sunriseTime") as? Long
                     val factor = if (origSunrise == null || origSunrise > 10_000_000_000L) 1000L else 1L
                     if (d.sunriseSec > 0L) {
@@ -217,20 +289,21 @@ object WeatherDataHook {
         }
     }
 
-    private fun extractDouble(obj: Any?, field: String): Double? {
+    private fun extractNonZeroDouble(obj: Any?, field: String): Double? {
         if (obj == null) return null
         return try {
             val v = XposedHelpers.getObjectField(obj, field)
-            (v as? Number)?.toDouble()
+            val d = (v as? Number)?.toDouble()
+            if (d != null && d != 0.0 && !d.isNaN()) d else null
         } catch (_: Throwable) {
             null
         }
     }
 
-    private fun extractString(obj: Any?, field: String): String? {
+    private fun extractNonBlank(obj: Any?, field: String): String? {
         if (obj == null) return null
         return try {
-            XposedHelpers.getObjectField(obj, field) as? String
+            (XposedHelpers.getObjectField(obj, field) as? String)?.takeIf { it.isNotBlank() }
         } catch (_: Throwable) {
             null
         }

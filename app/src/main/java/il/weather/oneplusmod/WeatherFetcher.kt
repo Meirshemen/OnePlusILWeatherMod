@@ -6,6 +6,7 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -67,38 +68,70 @@ data class UnifiedForecast(
 object WeatherFetcher {
 
     private const val CACHE_TTL_MS = 3 * 60 * 1000L // 3 minutes
+    private const val IMS_BACKOFF_MS = 2 * 60 * 1000L // 2 minutes cooldown if IMS is unreachable
+    private const val BROWSER_UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Mobile Safari/537.36"
+
     private val cache = ConcurrentHashMap<String, UnifiedForecast>()
+    private val geocodeCache = ConcurrentHashMap<String, Triple<Double, Double, String?>>()
     private val ioExecutor = Executors.newCachedThreadPool()
+
+    @Volatile
+    private var imsBackoffUntilMs: Long = 0L
 
     private data class ImsStation(val lid: Int, val name: String, val lat: Double, val lon: Double)
 
-    private val IMS_LOCATIONS = listOf(
-        ImsStation(510, "ירושלים", 31.7683, 35.2137),
-        ImsStation(402, "תל אביב-יפו", 32.0853, 34.7818),
-        ImsStation(115, "חיפה", 32.7940, 34.9896),
-        ImsStation(513, "באר שבע", 31.2530, 34.7915),
-        ImsStation(520, "אילת", 29.5577, 34.9519),
-        ImsStation(114, "אשדוד", 31.8044, 34.6553),
-        ImsStation(403, "נתניה", 32.3215, 34.8532),
-        ImsStation(404, "ראשון לציון", 31.9730, 34.7925),
-        ImsStation(405, "פתח תקווה", 32.0840, 34.8878),
-        ImsStation(406, "רחובות", 31.8928, 34.8113),
-        ImsStation(514, "אשקלון", 31.6688, 34.5743),
-        ImsStation(202, "טבריה", 32.7922, 35.5312),
-        ImsStation(507, "צפת", 32.9646, 35.4960),
-        ImsStation(203, "נצרת", 32.6996, 35.3035),
-        ImsStation(204, "עפולה", 32.6105, 35.2879),
-        ImsStation(205, "בית שאן", 32.4973, 35.4974),
-        ImsStation(101, "נהריה", 33.0089, 35.0981),
-        ImsStation(508, "קצרין", 32.9926, 35.6911),
-        ImsStation(509, "מודיעין", 31.8969, 35.0095),
-        ImsStation(401, "לוד", 31.9510, 34.8881),
-        ImsStation(512, "מצפה רמון", 30.6094, 34.8011),
-        ImsStation(515, "עין גדי", 31.4622, 35.3886)
+    private val FALLBACK_IMS_LOCATIONS = listOf(
+        ImsStation(1, "ירושלים", 31.7683, 35.2137),
+        ImsStation(2, "תל אביב-יפו", 32.0853, 34.7818),
+        ImsStation(3, "חיפה", 32.7940, 34.9896),
+        ImsStation(4, "ראשון לציון", 31.9730, 34.7925),
+        ImsStation(5, "פתח תקווה", 32.0840, 34.8878),
+        ImsStation(6, "אשדוד", 31.8044, 34.6553),
+        ImsStation(7, "נתניה", 32.3215, 34.8532),
+        ImsStation(8, "באר שבע", 31.2530, 34.7915)
     )
+
+    @Volatile
+    private var cachedImsLocations: List<ImsStation>? = null
 
     fun clearCache() {
         cache.clear()
+        imsBackoffUntilMs = 0L
+    }
+
+    private fun getImsLocations(): List<ImsStation> {
+        cachedImsLocations?.let { if (it.isNotEmpty()) return it }
+        val raw = httpGet("https://ims.gov.il/he/locations_info", timeoutMs = 4000, referer = "https://ims.gov.il/he/Forecasts")
+        if (raw != null) {
+            try {
+                val root = JSONObject(raw)
+                val dataObj = root.optJSONObject("data") ?: root
+                val parsed = mutableListOf<ImsStation>()
+                val keys = dataObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val item = dataObj.optJSONObject(k) ?: continue
+                    val lid = item.optString("lid", k).toIntOrNull() ?: continue
+                    val name = item.optString("name", "").ifBlank { k }
+                    val lat = item.optString("lat", "").toDoubleOrNull()
+                        ?: item.optString("latitude", "").toDoubleOrNull()
+                        ?: continue
+                    val lon = item.optString("lon", "").toDoubleOrNull()
+                        ?: item.optString("lng", "").toDoubleOrNull()
+                        ?: item.optString("longitude", "").toDoubleOrNull()
+                        ?: continue
+                    parsed.add(ImsStation(lid, name, lat, lon))
+                }
+                if (parsed.isNotEmpty()) {
+                    cachedImsLocations = parsed
+                    XposedBridge.log("${HookEntry.TAG}: Loaded ${parsed.size} IMS locations dynamically")
+                    return parsed
+                }
+            } catch (t: Throwable) {
+                XposedBridge.log("${HookEntry.TAG}: IMS locations_info parse error: ${t.message}")
+            }
+        }
+        return FALLBACK_IMS_LOCATIONS
     }
 
     fun fetch(lat: Double, lon: Double, mode: WeatherSourceMode): UnifiedForecast? {
@@ -108,7 +141,6 @@ object WeatherFetcher {
             return cached
         }
 
-        // Always execute network I/O on a dedicated background thread to avoid NetworkOnMainThreadException
         return try {
             val future = ioExecutor.submit<UnifiedForecast?> {
                 val baseForecast = fetchOpenMeteo(lat, lon) ?: return@submit null
@@ -139,7 +171,7 @@ object WeatherFetcher {
             lat, lon
         )
 
-        val body = httpGet(urlStr, timeoutMs = 5500) ?: return null
+        val body = httpGet(urlStr, timeoutMs = 5000) ?: return null
         return try {
             val root = JSONObject(body)
             val cur = root.getJSONObject("current")
@@ -179,7 +211,7 @@ object WeatherFetcher {
                     curVisKm = (visMeters / 1000.0).roundToInt().coerceAtLeast(1)
                     matchedNow = true
                 }
-                if (t >= curTime - 3600L && hourlyList.size < 48) {
+                if (t >= curTime - 7200L && hourlyList.size < 72) {
                     hourlyList.add(
                         HourlyItem(
                             timeSec = t,
@@ -253,22 +285,47 @@ object WeatherFetcher {
     }
 
     private fun overlayImsData(lat: Double, lon: Double, base: UnifiedForecast): UnifiedForecast {
-        val nearest = IMS_LOCATIONS.minByOrNull { haversineKm(lat, lon, it.lat, it.lon) } ?: return base
+        if (System.currentTimeMillis() < imsBackoffUntilMs) return base
+
+        val locations = getImsLocations()
+        val nearest = locations.minByOrNull { haversineKm(lat, lon, it.lat, it.lon) } ?: return base
         val distKm = haversineKm(lat, lon, nearest.lat, nearest.lon)
-        if (distKm > 35.0) return base
+        if (distKm > 40.0) return base
+
+        val lidStr = nearest.lid.toString()
+        val referer = "https://ims.gov.il/he/Forecasts"
 
         return try {
-            val nowJsonStr = httpGet("https://ims.gov.il/he/now_analysis/${nearest.lid}", timeoutMs = 4000)
+            // Fetch now_analysis and forecast_data in parallel to cut latency in half
+            val nowFuture = ioExecutor.submit<String?> {
+                httpGet("https://ims.gov.il/he/now_analysis/$lidStr", timeoutMs = 4000, referer = referer)
+            }
+            val fcFuture = ioExecutor.submit<String?> {
+                httpGet("https://ims.gov.il/he/forecast_data/$lidStr", timeoutMs = 4000, referer = referer)
+            }
+
+            val nowJsonStr = try { nowFuture.get(4500, TimeUnit.MILLISECONDS) } catch (_: Throwable) { null }
+            val fcJsonStr = try { fcFuture.get(4500, TimeUnit.MILLISECONDS) } catch (_: Throwable) { null }
+
+            if (nowJsonStr == null && fcJsonStr == null) {
+                imsBackoffUntilMs = System.currentTimeMillis() + IMS_BACKOFF_MS
+                return base
+            }
+
             var updatedCurrent = base.current
             var imsApplied = false
             if (nowJsonStr != null) {
                 val root = JSONObject(nowJsonStr)
-                val data = root.optJSONObject("data") ?: root
-                val temp = data.optString("temperature", "").toDoubleOrNull()
-                val hum = data.optString("relative_humidity", "").toDoubleOrNull()?.roundToInt()
-                val feels = data.optString("feels_like", "").toDoubleOrNull()
-                val wind = data.optString("wind_speed", "").toDoubleOrNull()
-                val imsCode = data.optString("weather_code", "").toIntOrNull()
+                val dataLevel = root.optJSONObject("data") ?: root
+                val node = dataLevel.optJSONObject(lidStr)
+                    ?: dataLevel.optJSONObject("now_analysis")
+                    ?: dataLevel
+                val temp = node.optString("temperature", "").toDoubleOrNull()
+                val hum = node.optString("relative_humidity", "").toDoubleOrNull()?.roundToInt()
+                val feels = node.optString("feels_like", "").toDoubleOrNull()
+                val wind = node.optString("wind_speed", "").toDoubleOrNull()
+                val uv = node.optString("u_v_index", "").toDoubleOrNull()?.roundToInt()
+                val imsCode = node.optString("weather_code", "").toIntOrNull()
 
                 if (temp != null) imsApplied = true
                 updatedCurrent = updatedCurrent.copy(
@@ -277,17 +334,18 @@ object WeatherFetcher {
                     humidity = hum ?: updatedCurrent.humidity,
                     windSpeedKmh = wind?.roundToInt() ?: updatedCurrent.windSpeedKmh,
                     windPower = if (wind != null) WeatherCodeMapper.windKmhToBeaufort(wind) else updatedCurrent.windPower,
+                    uvIndex = uv ?: updatedCurrent.uvIndex,
                     weatherCode = if (imsCode != null) WeatherCodeMapper.imsCodeToOplusCode(imsCode) else updatedCurrent.weatherCode
                 )
             }
 
-            val fcJsonStr = httpGet("https://ims.gov.il/he/forecast_data/${nearest.lid}", timeoutMs = 4000)
             val updatedDaily = base.daily.toMutableList()
             if (fcJsonStr != null) {
                 val root = JSONObject(fcJsonStr)
-                val data = root.optJSONObject("data") ?: root
+                val dataLevel = root.optJSONObject("data") ?: root
+                val daysContainer = dataLevel.optJSONObject(lidStr) ?: dataLevel
                 val dayKeys = mutableListOf<String>()
-                val iter = data.keys()
+                val iter = daysContainer.keys()
                 while (iter.hasNext()) {
                     val k = iter.next()
                     if (k.matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) dayKeys.add(k)
@@ -295,7 +353,10 @@ object WeatherFetcher {
                 dayKeys.sort()
                 for ((idx, dayKey) in dayKeys.withIndex()) {
                     if (idx >= updatedDaily.size) break
-                    val dayObj = data.optJSONObject(dayKey)?.optJSONObject("country") ?: continue
+                    val dayNode = daysContainer.optJSONObject(dayKey) ?: continue
+                    val dayObj = dayNode.optJSONObject("country")
+                        ?: dayNode.optJSONObject("daily")
+                        ?: dayNode
                     val maxT = dayObj.optString("maximum_temperature", "").toDoubleOrNull()
                     val minT = dayObj.optString("minimum_temperature", "").toDoubleOrNull()
                     val wc = dayObj.optString("weather_code", "").toIntOrNull()
@@ -320,19 +381,91 @@ object WeatherFetcher {
         }
     }
 
-    private fun httpGet(urlStr: String, timeoutMs: Int): String? {
+    fun geocodeCity(query: String): Triple<Double, Double, String?>? {
+        val raw = query.trim()
+        if (raw.isEmpty()) return null
+        geocodeCache[raw]?.let { return it }
+
+        // Build candidate queries stripping administrative words like "מחוז " or " District"
+        val stripped = raw
+            .replace(Regex("^(מחוז|נפת|אזור)\\s+"), "")
+            .replace(Regex("\\s+(District|Subdistrict|Region|Governorate|Municipality|City)$", RegexOption.IGNORE_CASE), "")
+            .trim()
+        val candidates = listOf(raw, stripped).filter { it.isNotEmpty() }.distinct()
+
+        return try {
+            val future = ioExecutor.submit<Triple<Double, Double, String?>?> {
+                for (cand in candidates) {
+                    val lang = if (cand.any { it in '\u0590'..'\u05FF' }) "he" else "en"
+                    val encoded = URLEncoder.encode(cand, "UTF-8")
+                    val url = "https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=1&language=$lang&format=json"
+                    val body = httpGet(url, timeoutMs = 4000) ?: continue
+                    val root = JSONObject(body)
+                    val results = root.optJSONArray("results") ?: continue
+                    if (results.length() == 0) continue
+                    val first = results.getJSONObject(0)
+                    val lat = first.optDouble("latitude", 0.0)
+                    val lon = first.optDouble("longitude", 0.0)
+                    val cc = first.optString("country_code", "").ifBlank { null }
+                    if (lat != 0.0 || lon != 0.0) {
+                        val res = Triple(lat, lon, cc)
+                        geocodeCache[raw] = res
+                        return@submit res
+                    }
+                }
+                null
+            }
+            future.get(5, TimeUnit.SECONDS)
+        } catch (t: Throwable) {
+            XposedBridge.log("${HookEntry.TAG}: geocodeCity($raw) failed: ${t.message}")
+            null
+        }
+    }
+
+    fun decodeGeoHash(geohash: String?): Pair<Double, Double>? {
+        if (geohash.isNullOrBlank()) return null
+        val base32 = "0123456789bcdefghjkmnpqrstuvwxyz"
+        var evenBit = true
+        var latMin = -90.0; var latMax = 90.0
+        var lonMin = -180.0; var lonMax = 180.0
+        for (ch in geohash.lowercase(Locale.US)) {
+            val idx = base32.indexOf(ch)
+            if (idx < 0) return null
+            for (bit in 4 downTo 0) {
+                val bitVal = (idx shr bit) and 1
+                if (evenBit) {
+                    val mid = (lonMin + lonMax) / 2.0
+                    if (bitVal == 1) lonMin = mid else lonMax = mid
+                } else {
+                    val mid = (latMin + latMax) / 2.0
+                    if (bitVal == 1) latMin = mid else latMax = mid
+                }
+                evenBit = !evenBit
+            }
+        }
+        val lat = (latMin + latMax) / 2.0
+        val lon = (lonMin + lonMax) / 2.0
+        return if (lat == 0.0 && lon == 0.0) null else Pair(lat, lon)
+    }
+
+    private fun httpGet(urlStr: String, timeoutMs: Int, referer: String? = null): String? {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
-                setRequestProperty("User-Agent", "OnePlusILWeatherMod/1.1 (Android)")
-                setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", BROWSER_UA)
+                setRequestProperty("Accept", "application/json, text/plain, */*")
+                setRequestProperty("Accept-Language", "he-IL,he;q=0.9,en;q=0.8")
+                if (referer != null) {
+                    setRequestProperty("Referer", referer)
+                }
             }
             if (conn.responseCode in 200..299) {
                 BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
             } else {
+                XposedBridge.log("${HookEntry.TAG}: HTTP ${conn.responseCode} for $urlStr")
                 null
             }
         } catch (t: Throwable) {
