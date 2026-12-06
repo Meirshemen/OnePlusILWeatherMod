@@ -4,82 +4,100 @@ import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
-import java.util.Collections
+import java.lang.reflect.Proxy
 import java.util.Locale
-import java.util.WeakHashMap
 
 /**
- * Hooks OnePlus Weather's SearchDataSource so searching any Israeli city
- * in Hebrew or English (e.g., "בני ברק", "ירושלים", "פתח תקווה")
- * injects matching Israeli cities from Open-Meteo Geocoding directly into the search results.
+ * Hooks SearchService.searchCity(int, String word, String lang, CoroutineScope, boolean, Function1 callback)
+ * and wraps the result callback so that even when HeyTap returns 0 results for Israeli cities
+ * (e.g., "טבריה", "בני ברק", "ירושלים"), matching Israeli cities from Open-Meteo Geocoding
+ * are converted via SearchService.resultToCityInfoLocal() and injected at the top of the list.
  */
 object SearchHook {
 
-    private const val CLASS_SEARCH_DS = "com.oplus.weather.service.network.datasource.SearchDataSource"
+    private const val CLASS_SEARCH_SERVICE = "com.oplus.weather.service.service.SearchService"
     private const val CLASS_CITY_BEAN = "com.oplus.weather.service.network.CityInfoBean"
 
-    private val queryByInstance = Collections.synchronizedMap(WeakHashMap<Any, String>())
-
     fun install(lpparam: XC_LoadPackage.LoadPackageParam) {
-        val searchCls = XposedHelpers.findClassIfExists(CLASS_SEARCH_DS, lpparam.classLoader)
+        val serviceCls = XposedHelpers.findClassIfExists(CLASS_SEARCH_SERVICE, lpparam.classLoader)
         val cityBeanCls = XposedHelpers.findClassIfExists(CLASS_CITY_BEAN, lpparam.classLoader)
-        if (searchCls == null || cityBeanCls == null) {
+        val fn1Cls = XposedHelpers.findClassIfExists("kotlin.jvm.functions.Function1", lpparam.classLoader)
+        if (serviceCls == null || cityBeanCls == null || fn1Cls == null) {
             XposedBridge.log("${HookEntry.TAG}: SearchHook skipped (classes not found)")
             return
         }
 
-        // Capture the search keyword whenever startSearch(word, ...) is called
-        XposedBridge.hookAllMethods(searchCls, "startSearch", object : XC_MethodHook() {
+        XposedBridge.hookAllMethods(serviceCls, "searchCity", object : XC_MethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
-                val word = param.args.firstOrNull { it is String } as? String
-                if (!word.isNullOrBlank()) {
-                    queryByInstance[param.thisObject] = word.trim()
-                }
-            }
-        })
-
-        // Inject Israeli cities into resultToCityInfo(List) -> List<CityInfoBean>
-        XposedBridge.hookAllMethods(searchCls, "resultToCityInfo", object : XC_MethodHook() {
-            override fun afterHookedMethod(param: MethodHookParam) {
                 try {
-                    val query = queryByInstance[param.thisObject] ?: return
-                    val extraCities = buildIsraeliCityBeans(query, cityBeanCls)
-                    if (extraCities.isEmpty()) return
+                    val args = param.args
+                    if (args.size < 6) return
+                    val query = (args[1] as? String)?.trim() ?: return
+                    if (query.length < 2) return
+                    val origCallback = args[5] ?: return
+                    if (!fn1Cls.isInstance(origCallback)) return
 
-                    val merged = ArrayList<Any>()
-                    merged.addAll(extraCities)
-
-                    val existing = param.result as? List<*>
-                    if (existing != null) {
-                        val seenNames = extraCities.mapNotNull {
-                            try { XposedHelpers.callMethod(it, "getCityName") as? String } catch (_: Throwable) { null }
-                        }.map { it.lowercase(Locale.ROOT) }.toHashSet()
-
-                        for (item in existing) {
-                            if (item == null) continue
-                            val n = try { XposedHelpers.callMethod(item, "getCityName") as? String } catch (_: Throwable) { null }
-                            if (n == null || !seenNames.contains(n.lowercase(Locale.ROOT))) {
-                                merged.add(item)
-                            }
+                    val serviceInstance = param.thisObject
+                    val wrapped = Proxy.newProxyInstance(
+                        lpparam.classLoader,
+                        arrayOf(fn1Cls)
+                    ) { _, method, cbArgs ->
+                        if (method.name == "invoke") {
+                            val originalList = cbArgs?.getOrNull(0) as? List<*>
+                            val merged = mergeIsraeliResults(serviceInstance, cityBeanCls, query, originalList)
+                            XposedHelpers.callMethod(origCallback, "invoke", merged)
+                        } else {
+                            method.invoke(origCallback, *(cbArgs ?: emptyArray()))
                         }
                     }
-
-                    param.result = merged
-                    XposedBridge.log("${HookEntry.TAG}: SearchHook injected ${extraCities.size} IL cities for '$query'")
+                    args[5] = wrapped
                 } catch (t: Throwable) {
-                    XposedBridge.log("${HookEntry.TAG}: SearchHook error: ${t.message}")
+                    XposedBridge.log("${HookEntry.TAG}: SearchHook.searchCity wrap error: ${t.message}")
                 }
             }
         })
 
-        XposedBridge.log("${HookEntry.TAG}: Hooked $CLASS_SEARCH_DS (Hebrew/IL city search)")
+        XposedBridge.log("${HookEntry.TAG}: Hooked $CLASS_SEARCH_SERVICE.searchCity (Hebrew/IL city search)")
     }
 
-    private fun buildIsraeliCityBeans(query: String, cityBeanCls: Class<*>): List<Any> {
+    private fun mergeIsraeliResults(
+        serviceInstance: Any,
+        cityBeanCls: Class<*>,
+        query: String,
+        originalList: List<*>?
+    ): List<Any> {
+        val merged = ArrayList<Any>()
+        val extraLocals = buildIsraeliCityLocals(serviceInstance, cityBeanCls, query)
+        merged.addAll(extraLocals)
+
+        if (!originalList.isNullOrEmpty()) {
+            val seen = extraLocals.mapNotNull {
+                try { XposedHelpers.callMethod(it, "getCityName") as? String } catch (_: Throwable) { null }
+            }.map { it.lowercase(Locale.ROOT) }.toHashSet()
+
+            for (item in originalList) {
+                if (item == null) continue
+                val n = try { XposedHelpers.callMethod(item, "getCityName") as? String } catch (_: Throwable) { null }
+                if (n == null || !seen.contains(n.lowercase(Locale.ROOT))) {
+                    merged.add(item)
+                }
+            }
+        }
+        if (extraLocals.isNotEmpty()) {
+            XposedBridge.log("${HookEntry.TAG}: SearchService injected ${extraLocals.size} IL cities for '$query'")
+        }
+        return merged
+    }
+
+    private fun buildIsraeliCityLocals(
+        serviceInstance: Any,
+        cityBeanCls: Class<*>,
+        query: String
+    ): List<Any> {
         val hits = WeatherFetcher.searchIsraeliCities(query)
         if (hits.isEmpty()) return emptyList()
 
-        val beans = mutableListOf<Any>()
+        val locals = mutableListOf<Any>()
         for (hit in hits) {
             try {
                 val bean = XposedHelpers.newInstance(cityBeanCls)
@@ -102,13 +120,17 @@ object SearchHook {
                 XposedHelpers.callMethod(bean, "setLongitude", hit.lon)
                 XposedHelpers.callMethod(bean, "setGeoHash", geoHash)
                 XposedHelpers.callMethod(bean, "setLocationKey", locKey)
-                XposedHelpers.callMethod(bean, "setTimezone", hit.timezone)
+                XposedHelpers.callMethod(bean, "setTimezone", "Asia/Jerusalem")
                 XposedHelpers.callMethod(bean, "setLanguage", "iw-IL")
-                beans.add(bean)
+
+                val local = XposedHelpers.callMethod(serviceInstance, "resultToCityInfoLocal", bean)
+                if (local != null) {
+                    locals.add(local)
+                }
             } catch (t: Throwable) {
-                XposedBridge.log("${HookEntry.TAG}: Failed to build CityInfoBean for ${hit.nameHe}: ${t.message}")
+                XposedBridge.log("${HookEntry.TAG}: Failed to convert ${hit.nameHe} to CityInfoLocal: ${t.message}")
             }
         }
-        return beans
+        return locals
     }
 }

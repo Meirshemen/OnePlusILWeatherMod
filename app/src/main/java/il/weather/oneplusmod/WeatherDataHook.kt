@@ -88,7 +88,12 @@ object WeatherDataHook {
             })
         }
 
-        XposedBridge.log("${HookEntry.TAG}: Hooked $CLASS_DATA_SOURCE (v1.6.3)")
+        // Hook getTimeZone() and getTimezoneId() directly on AttendCity entities so
+        // already-saved cities in Israel (like Jerusalem Governorate stored with UTC+3 / Asia/Hebron)
+        // ALWAYS display exact Israel time (Asia/Jerusalem, UTC+2 winter / UTC+3 summer) everywhere in UI
+        installIsraelTimezoneHooks(lpparam.classLoader)
+
+        XposedBridge.log("${HookEntry.TAG}: Hooked $CLASS_DATA_SOURCE (v1.7.0)")
     }
 
     private fun handleProcessWeatherInfo(
@@ -345,6 +350,48 @@ object WeatherDataHook {
      * Fixes wrong timezone/DST offsets returned by HeyTap for certain Israeli cities
      * (e.g., "Jerusalem Governorate" arriving with UTC+3 instead of Asia/Jerusalem UTC+2 in winter).
      */
+    private fun installIsraelTimezoneHooks(classLoader: ClassLoader) {
+        val targetClasses = listOf(
+            "com.oplus.weather.service.room.entities.AssociationAttendCity",
+            "com.oplus.weather.service.room.entities.CompositionAttendCity",
+            "com.oplus.weather.base.CityInfoLocal"
+        )
+        for (clsName in targetClasses) {
+            val cls = XposedHelpers.findClassIfExists(clsName, classLoader) ?: continue
+            val hook = object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    try {
+                        val obj = param.thisObject ?: return
+                        val lat = extractNonZeroDouble(obj, "latitude") ?: return
+                        val lon = extractNonZeroDouble(obj, "longitude") ?: return
+                        if (lat !in 29.40..33.40 || lon !in 34.20..35.95) return
+
+                        val cur = param.result as? String
+                        val ilTz = java.util.TimeZone.getTimeZone("Asia/Jerusalem")
+                        val offsetHours = ilTz.getOffset(System.currentTimeMillis()) / 3600000
+                        val offsetColon = String.format(Locale.US, "%+03d:00", offsetHours)
+                        val offsetCompact = String.format(Locale.US, "%+03d00", offsetHours)
+                        val isIdMethod = param.method.name.contains("Id", ignoreCase = true)
+
+                        param.result = when {
+                            isIdMethod -> "Asia/Jerusalem"
+                            cur == null -> offsetColon
+                            cur.contains("/") -> "Asia/Jerusalem"
+                            cur.startsWith("+") || cur.startsWith("-") ->
+                                if (cur.contains(":")) offsetColon else offsetCompact
+                            cur.startsWith("GMT", true) -> "GMT$offsetColon"
+                            else -> offsetColon
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            try { XposedBridge.hookAllMethods(cls, "getTimeZone", hook) } catch (_: Throwable) {}
+            try { XposedBridge.hookAllMethods(cls, "getTimezone", hook) } catch (_: Throwable) {}
+            try { XposedBridge.hookAllMethods(cls, "getTimezoneId", hook) } catch (_: Throwable) {}
+        }
+    }
+
     private fun fixIsraelTimezone(cityBean: Any?, attendCity: Any?) {
         try {
             val ilTz = java.util.TimeZone.getTimeZone("Asia/Jerusalem")
