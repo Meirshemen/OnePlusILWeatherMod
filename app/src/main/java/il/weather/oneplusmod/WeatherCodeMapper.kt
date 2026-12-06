@@ -1,25 +1,5 @@
 package il.weather.oneplusmod
 
-/**
- * Maps WMO weather codes (Open-Meteo) and IMS weather codes to
- * OnePlus / ColorOS Weather integer codes (CMA/Oplus standard).
- *
- * Common Oplus Weather codes:
- *  0 = Sunny / Clear
- *  1 = Partly Cloudy
- *  2 = Overcast
- *  3 = Shower
- *  4 = Thunderstorm
- *  7 = Light Rain
- *  8 = Moderate Rain
- *  9 = Heavy Rain
- * 10 = Storm / Very Heavy Rain
- * 14 = Light Snow
- * 15 = Moderate Snow
- * 16 = Heavy Snow
- * 18 = Fog
- * 53 = Haze / Dust
- */
 object WeatherCodeMapper {
 
     fun wmoToOplusCode(wmo: Int): Int = when (wmo) {

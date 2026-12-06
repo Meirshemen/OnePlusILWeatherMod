@@ -8,6 +8,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -64,35 +66,35 @@ data class UnifiedForecast(
 
 object WeatherFetcher {
 
-    private const val CACHE_TTL_MS = 10 * 60 * 1000L // 10 minutes
+    private const val CACHE_TTL_MS = 3 * 60 * 1000L // 3 minutes
     private val cache = ConcurrentHashMap<String, UnifiedForecast>()
+    private val ioExecutor = Executors.newCachedThreadPool()
 
     private data class ImsStation(val lid: Int, val name: String, val lat: Double, val lon: Double)
 
-    // Official IMS forecast location IDs (ims.gov.il) mapped by coordinates
     private val IMS_LOCATIONS = listOf(
-        ImsStation(510, "Jerusalem", 31.7683, 35.2137),
-        ImsStation(402, "Tel Aviv - Yafo", 32.0853, 34.7818),
-        ImsStation(115, "Haifa", 32.7940, 34.9896),
-        ImsStation(513, "Beer Sheva", 31.2530, 34.7915),
-        ImsStation(520, "Eilat", 29.5577, 34.9519),
-        ImsStation(114, "Ashdod", 31.8044, 34.6553),
-        ImsStation(403, "Netanya", 32.3215, 34.8532),
-        ImsStation(404, "Rishon LeZion", 31.9730, 34.7925),
-        ImsStation(405, "Petah Tikva", 32.0840, 34.8878),
-        ImsStation(406, "Rehovot", 31.8928, 34.8113),
-        ImsStation(514, "Ashkelon", 31.6688, 34.5743),
-        ImsStation(202, "Tiberias", 32.7922, 35.5312),
-        ImsStation(507, "Safed", 32.9646, 35.4960),
-        ImsStation(203, "Nazareth", 32.6996, 35.3035),
-        ImsStation(204, "Afula", 32.6105, 35.2879),
-        ImsStation(205, "Beit She'an", 32.4973, 35.4974),
-        ImsStation(101, "Nahariya", 33.0089, 35.0981),
-        ImsStation(508, "Katzrin", 32.9926, 35.6911),
-        ImsStation(509, "Modi'in", 31.8969, 35.0095),
-        ImsStation(401, "Lod", 31.9510, 34.8881),
-        ImsStation(512, "Mitzpe Ramon", 30.6094, 34.8011),
-        ImsStation(515, "Ein Gedi", 31.4622, 35.3886)
+        ImsStation(510, "ירושלים", 31.7683, 35.2137),
+        ImsStation(402, "תל אביב-יפו", 32.0853, 34.7818),
+        ImsStation(115, "חיפה", 32.7940, 34.9896),
+        ImsStation(513, "באר שבע", 31.2530, 34.7915),
+        ImsStation(520, "אילת", 29.5577, 34.9519),
+        ImsStation(114, "אשדוד", 31.8044, 34.6553),
+        ImsStation(403, "נתניה", 32.3215, 34.8532),
+        ImsStation(404, "ראשון לציון", 31.9730, 34.7925),
+        ImsStation(405, "פתח תקווה", 32.0840, 34.8878),
+        ImsStation(406, "רחובות", 31.8928, 34.8113),
+        ImsStation(514, "אשקלון", 31.6688, 34.5743),
+        ImsStation(202, "טבריה", 32.7922, 35.5312),
+        ImsStation(507, "צפת", 32.9646, 35.4960),
+        ImsStation(203, "נצרת", 32.6996, 35.3035),
+        ImsStation(204, "עפולה", 32.6105, 35.2879),
+        ImsStation(205, "בית שאן", 32.4973, 35.4974),
+        ImsStation(101, "נהריה", 33.0089, 35.0981),
+        ImsStation(508, "קצרין", 32.9926, 35.6911),
+        ImsStation(509, "מודיעין", 31.8969, 35.0095),
+        ImsStation(401, "לוד", 31.9510, 34.8881),
+        ImsStation(512, "מצפה רמון", 30.6094, 34.8011),
+        ImsStation(515, "עין גדי", 31.4622, 35.3886)
     )
 
     fun clearCache() {
@@ -106,17 +108,23 @@ object WeatherFetcher {
             return cached
         }
 
-        // Always fetch Open-Meteo (ECMWF/ICON best_match) as complete high-res backbone
-        val baseForecast = fetchOpenMeteo(lat, lon) ?: return null
-
-        val finalForecast = if (mode == WeatherSourceMode.IMS_HYBRID) {
-            overlayImsData(lat, lon, baseForecast)
-        } else {
-            baseForecast
+        // Always execute network I/O on a dedicated background thread to avoid NetworkOnMainThreadException
+        return try {
+            val future = ioExecutor.submit<UnifiedForecast?> {
+                val baseForecast = fetchOpenMeteo(lat, lon) ?: return@submit null
+                val finalForecast = if (mode == WeatherSourceMode.IMS_HYBRID) {
+                    overlayImsData(lat, lon, baseForecast)
+                } else {
+                    baseForecast
+                }
+                cache[cacheKey] = finalForecast
+                finalForecast
+            }
+            future.get(7, TimeUnit.SECONDS)
+        } catch (t: Throwable) {
+            XposedBridge.log("${HookEntry.TAG}: fetch() failed/timed out: ${t.message}")
+            null
         }
-
-        cache[cacheKey] = finalForecast
-        return finalForecast
     }
 
     private fun fetchOpenMeteo(lat: Double, lon: Double): UnifiedForecast? {
@@ -220,7 +228,7 @@ object WeatherFetcher {
             }
 
             UnifiedForecast(
-                sourceName = "Open-Meteo (ECMWF/ICON)",
+                sourceName = "Open-Meteo (ECMWF)",
                 fetchedAtMs = System.currentTimeMillis(),
                 current = CurrentData(
                     tempC = curTemp,
@@ -233,7 +241,7 @@ object WeatherFetcher {
                     weatherCode = WeatherCodeMapper.wmoToOplusCode(curWmo),
                     uvIndex = curUv,
                     visibilityKm = curVisKm,
-                    timeSec = curTime
+                    timeSec = System.currentTimeMillis() / 1000L
                 ),
                 hourly = hourlyList,
                 daily = dailyList
@@ -244,10 +252,6 @@ object WeatherFetcher {
         }
     }
 
-    /**
-     * Overlays official Israel Meteorological Service (IMS) current observation & daily min/max
-     * onto the Open-Meteo ECMWF backbone if the nearest IMS location is within 35 km.
-     */
     private fun overlayImsData(lat: Double, lon: Double, base: UnifiedForecast): UnifiedForecast {
         val nearest = IMS_LOCATIONS.minByOrNull { haversineKm(lat, lon, it.lat, it.lon) } ?: return base
         val distKm = haversineKm(lat, lon, nearest.lat, nearest.lon)
@@ -256,6 +260,7 @@ object WeatherFetcher {
         return try {
             val nowJsonStr = httpGet("https://ims.gov.il/he/now_analysis/${nearest.lid}", timeoutMs = 4000)
             var updatedCurrent = base.current
+            var imsApplied = false
             if (nowJsonStr != null) {
                 val root = JSONObject(nowJsonStr)
                 val data = root.optJSONObject("data") ?: root
@@ -265,6 +270,7 @@ object WeatherFetcher {
                 val wind = data.optString("wind_speed", "").toDoubleOrNull()
                 val imsCode = data.optString("weather_code", "").toIntOrNull()
 
+                if (temp != null) imsApplied = true
                 updatedCurrent = updatedCurrent.copy(
                     tempC = temp ?: updatedCurrent.tempC,
                     feelsLikeC = feels ?: temp ?: updatedCurrent.feelsLikeC,
@@ -293,6 +299,7 @@ object WeatherFetcher {
                     val maxT = dayObj.optString("maximum_temperature", "").toDoubleOrNull()
                     val minT = dayObj.optString("minimum_temperature", "").toDoubleOrNull()
                     val wc = dayObj.optString("weather_code", "").toIntOrNull()
+                    if (maxT != null || minT != null) imsApplied = true
                     val curDay = updatedDaily[idx]
                     updatedDaily[idx] = curDay.copy(
                         tempMaxC = maxT ?: curDay.tempMaxC,
@@ -303,7 +310,7 @@ object WeatherFetcher {
             }
 
             base.copy(
-                sourceName = "IMS (${nearest.name}) + ECMWF",
+                sourceName = if (imsApplied) "IMS (${nearest.name}) + ECMWF" else "Open-Meteo (ECMWF)",
                 current = updatedCurrent,
                 daily = updatedDaily
             )
@@ -320,7 +327,7 @@ object WeatherFetcher {
                 requestMethod = "GET"
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
-                setRequestProperty("User-Agent", "OnePlusILWeatherMod/1.0 (Android)")
+                setRequestProperty("User-Agent", "OnePlusILWeatherMod/1.1 (Android)")
                 setRequestProperty("Accept", "application/json")
             }
             if (conn.responseCode in 200..299) {

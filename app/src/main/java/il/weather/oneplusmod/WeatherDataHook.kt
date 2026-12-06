@@ -1,23 +1,49 @@
 package il.weather.oneplusmod
 
 import android.app.AndroidAppHelper
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
+import kotlin.math.roundToInt
 
 object WeatherDataHook {
 
+    private const val CLASS_BASE_DATA_SOURCE = "com.oplus.weather.service.network.datasource.WeatherInfoBaseDataSource"
     private const val CLASS_DATA_SOURCE = "com.oplus.weather.service.network.datasource.WeatherInfoDataSource"
     private const val CLASS_CITY_BEAN = "com.oplus.weather.service.network.CityInfoBean"
     private const val CLASS_ATTEND_CITY = "com.oplus.weather.service.room.entities.IAttendCity"
     private const val CLASS_WEATHER_BEAN = "com.oplus.weather.service.network.WeatherInfoBean"
+
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     fun install(lpparam: XC_LoadPackage.LoadPackageParam) {
         val dataSourceCls = XposedHelpers.findClassIfExists(CLASS_DATA_SOURCE, lpparam.classLoader)
         if (dataSourceCls == null) {
             XposedBridge.log("${HookEntry.TAG}: Could not find $CLASS_DATA_SOURCE")
             return
+        }
+
+        // Bypass HeyTap MD5 delta-cache so pull-to-refresh always returns fresh full data
+        XposedBridge.hookAllMethods(dataSourceCls, "addMd5Params", object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                param.result = null
+            }
+        })
+
+        val baseDsCls = XposedHelpers.findClassIfExists(CLASS_BASE_DATA_SOURCE, lpparam.classLoader)
+        if (baseDsCls != null) {
+            XposedBridge.hookAllMethods(baseDsCls, "startRequestWeatherInfo", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    try {
+                        XposedHelpers.setBooleanField(param.thisObject, "forceUpdate", true)
+                    } catch (_: Throwable) {
+                    }
+                }
+            })
         }
 
         XposedBridge.hookAllMethods(dataSourceCls, "processWeatherInfo", object : XC_MethodHook() {
@@ -30,7 +56,7 @@ object WeatherDataHook {
             }
         })
 
-        XposedBridge.log("${HookEntry.TAG}: Hooked $CLASS_DATA_SOURCE.processWeatherInfo")
+        XposedBridge.log("${HookEntry.TAG}: Hooked $CLASS_DATA_SOURCE (processWeatherInfo + MD5 bypass)")
     }
 
     private fun handleProcessWeatherInfo(args: Array<Any?>) {
@@ -69,22 +95,40 @@ object WeatherDataHook {
 
         val mode = ModConfig.resolveEffectiveMode(context, cityKey, lat, lon, countryCode, countryName)
         if (mode == WeatherSourceMode.ORIGINAL) {
+            val status = "$cityName: מקור מקורי (OnePlus)"
+            ModConfig.setLastStatus(context, status)
+            showToast(context, status)
             XposedBridge.log("${HookEntry.TAG}: [$cityName] using ORIGINAL OnePlus source")
             return
         }
 
         val forecast = WeatherFetcher.fetch(lat, lon, mode)
         if (forecast == null) {
+            val status = "$cityName: שגיאת רשת — נשמר מקור מקורי"
+            ModConfig.setLastStatus(context, status)
             XposedBridge.log("${HookEntry.TAG}: [$cityName] fetch failed, keeping original data")
             return
         }
 
         patchWeatherInfoBean(weatherBean, forecast)
+        val status = "$cityName: ${forecast.sourceName} (${forecast.current.tempC.roundToInt()}°)"
+        ModConfig.setLastStatus(context, status)
+        showToast(context, status)
         XposedBridge.log("${HookEntry.TAG}: [$cityName] patched with ${forecast.sourceName} (temp=${forecast.current.tempC}C)")
+    }
+
+    private fun showToast(context: android.content.Context, msg: String) {
+        mainHandler.post {
+            try {
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun patchWeatherInfoBean(weatherBean: Any, forecast: UnifiedForecast) {
         val summary = XposedHelpers.getObjectField(weatherBean, "weatherSummaryResult") ?: return
+        val nowSec = System.currentTimeMillis() / 1000L
 
         // 1. Patch ObserveBean (current conditions)
         val observe = XposedHelpers.getObjectField(summary, "observeBean")
@@ -102,7 +146,11 @@ object WeatherDataHook {
             XposedHelpers.setObjectField(observe, "weatherCode", Integer.valueOf(c.weatherCode))
             XposedHelpers.setObjectField(observe, "weatherIcon", Integer.valueOf(c.weatherCode))
             XposedHelpers.setObjectField(observe, "localWeatherCode", c.weatherCode.toString())
-            XposedHelpers.setObjectField(observe, "forecastTimeSeconds", java.lang.Long.valueOf(c.timeSec))
+
+            // Match OnePlus's timestamp unit (seconds vs millis) so "updated X mins ago" shows fresh time
+            val origTs = XposedHelpers.getObjectField(observe, "forecastTimeSeconds") as? Long
+            val tsVal = if (origTs != null && origTs > 10_000_000_000L) nowSec * 1000L else nowSec
+            XposedHelpers.setObjectField(observe, "forecastTimeSeconds", java.lang.Long.valueOf(tsVal))
         }
 
         // 2. Patch HourlyForecastInfoBean (list of HourlyForecastBean)
@@ -154,11 +202,15 @@ object WeatherDataHook {
                     XposedHelpers.setObjectField(bean, "dayWindDegree", Integer.valueOf(d.windDegree))
                     XposedHelpers.setObjectField(bean, "dayWindPower", Integer.valueOf(WeatherCodeMapper.windKmhToBeaufort(d.windSpeedKmh.toDouble())))
                     XposedHelpers.setObjectField(bean, "uvIndex", Integer.valueOf(d.uvIndex))
+
+                    // Auto-detect milliseconds vs seconds for sunriseTime / sunsetTime
+                    val origSunrise = XposedHelpers.getObjectField(bean, "sunriseTime") as? Long
+                    val factor = if (origSunrise == null || origSunrise > 10_000_000_000L) 1000L else 1L
                     if (d.sunriseSec > 0L) {
-                        XposedHelpers.setObjectField(bean, "sunriseTime", java.lang.Long.valueOf(d.sunriseSec))
+                        XposedHelpers.setObjectField(bean, "sunriseTime", java.lang.Long.valueOf(d.sunriseSec * factor))
                     }
                     if (d.sunsetSec > 0L) {
-                        XposedHelpers.setObjectField(bean, "sunsetTime", java.lang.Long.valueOf(d.sunsetSec))
+                        XposedHelpers.setObjectField(bean, "sunsetTime", java.lang.Long.valueOf(d.sunsetSec * factor))
                     }
                 }
             }

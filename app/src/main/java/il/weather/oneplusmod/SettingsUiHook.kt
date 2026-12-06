@@ -9,10 +9,6 @@ import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 import java.lang.reflect.Proxy
 
-/**
- * Injects IL Weather Mod controls directly inside OnePlus Weather's own
- * Settings screen (com.oplus.weather.setting.SettingPreferenceFragment).
- */
 object SettingsUiHook {
 
     private const val CLASS_SETTINGS_FRAGMENT = "com.oplus.weather.setting.SettingPreferenceFragment"
@@ -43,7 +39,6 @@ object SettingsUiHook {
         val screen = XposedHelpers.callMethod(fragment, "getPreferenceScreen") ?: return
         val context = (XposedHelpers.callMethod(fragment, "getContext") as? Context) ?: return
 
-        // Avoid duplicating if already added
         if (XposedHelpers.callMethod(screen, "findPreference", PREF_KEY_ROOT) != null) return
 
         val prefCls = XposedHelpers.findClass("androidx.preference.Preference", classLoader)
@@ -52,7 +47,6 @@ object SettingsUiHook {
             classLoader
         )
 
-        // 1. Default weather source preference
         val sourcePref = XposedHelpers.newInstance(prefCls, arrayOf(Context::class.java), context)
         XposedHelpers.callMethod(sourcePref, "setKey", PREF_KEY_ROOT)
         XposedHelpers.callMethod(sourcePref, "setTitle", "מקור תחזית (IL Weather Mod)")
@@ -65,11 +59,10 @@ object SettingsUiHook {
         }
         XposedHelpers.callMethod(screen, "addPreference", sourcePref)
 
-        // 2. Per-city Israel configuration preference
         val citiesPref = XposedHelpers.newInstance(prefCls, arrayOf(Context::class.java), context)
         XposedHelpers.callMethod(citiesPref, "setKey", PREF_KEY_CITIES)
         XposedHelpers.callMethod(citiesPref, "setTitle", "בחירת מקור לפי ערים בארץ")
-        XposedHelpers.callMethod(citiesPref, "setSummary", "הגדר מקור נפרד לכל עיר (מדויק / מקורי)")
+        XposedHelpers.callMethod(citiesPref, "setSummary", "עדכון אחרון: ${ModConfig.getLastStatus(context)}")
         XposedHelpers.callMethod(citiesPref, "setOrder", -19)
         setClickListener(citiesPref, clickListenerIface) {
             showCitiesDialog(context)
@@ -98,7 +91,7 @@ object SettingsUiHook {
                 dialog.dismiss()
             }
             .setNeutralButton(
-if (ModConfig.isIsraelOnly(context)) "החל גם בחו\"ל" else "החל רק בישראל"
+                if (ModConfig.isIsraelOnly(context)) "החל גם בחו\"ל" else "החל רק בישראל"
             ) { _, _ ->
                 val next = !ModConfig.isIsraelOnly(context)
                 ModConfig.setIsraelOnly(context, next)
@@ -126,7 +119,7 @@ if (ModConfig.isIsraelOnly(context)) "החל גם בחו\"ל" else "החל רק 
             val override = ModConfig.getCityOverride(context, c.key)
             val status = override?.labelHe ?: "ברירת מחדל"
             val tag = if (c.isIsrael) "🇮🇱 " else "🌍 "
-            "$tag${c.name}n/$status"
+            "$tag${c.name}\n$status"
         }.toTypedArray()
 
         AlertDialog.Builder(context)

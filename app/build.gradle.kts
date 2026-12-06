@@ -5,14 +5,14 @@ plugins {
 
 android {
     namespace = "il.weather.oneplusmod"
-    compileSdk = 35
+    compileSdk = 34
 
     defaultConfig {
         applicationId = "il.weather.oneplusmod"
         minSdk = 31
-        targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        targetSdk = 34
+        versionCode = 2
+        versionName = "1.1.0"
     }
 
     buildTypes {

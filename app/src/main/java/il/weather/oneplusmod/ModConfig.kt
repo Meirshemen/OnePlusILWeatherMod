@@ -29,6 +29,7 @@ object ModConfig {
     private const val KEY_ISRAEL_ONLY = "israel_only"
     private const val KEY_CITY_OVERRIDES = "city_overrides_json"
     private const val KEY_KNOWN_CITIES = "known_cities_json"
+    private const val KEY_LAST_STATUS = "last_status"
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -45,6 +46,13 @@ object ModConfig {
 
     fun setIsraelOnly(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_ISRAEL_ONLY, enabled).apply()
+    }
+
+    fun getLastStatus(context: Context): String =
+        prefs(context).getString(KEY_LAST_STATUS, "טרם בוצע רענון") ?: "טרם בוצע רענון"
+
+    fun setLastStatus(context: Context, status: String) {
+        prefs(context).edit().putString(KEY_LAST_STATUS, status).apply()
     }
 
     fun isInIsrael(lat: Double, lon: Double, countryCode: String?, countryName: String?): Boolean {
