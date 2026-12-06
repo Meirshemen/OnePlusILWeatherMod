@@ -90,116 +90,12 @@ object WeatherDataHook {
             })
         }
 
-        // Bridge custom "IL_<lat>_<lon>" cities (added via our Hebrew search) through HeyTap
-        // by substituting a real cached template locationKey on the outgoing request, then patching
-        // with IMS + ECMWF for the exact custom coordinates in both Preview and Main DataSource.
-        if (baseDsCls != null) {
-            XposedBridge.hookAllMethods(baseDsCls, "handlerLocationKey", object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    try {
-                        val raw = param.result as? String ?: return
-                        if (!raw.contains("IL_")) return
-                        val context = AndroidAppHelper.currentApplication() ?: return
-                        val templateKey = ModConfig.getTemplateLocationKey(context) ?: return
-
-                        val parts = raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
-                        val firstCustom = parts.firstOrNull { it.startsWith("IL_") } ?: return
-                        // Only record for resolveAttendCity redirect when templateKey itself wasn't already requested
-                        if (!parts.contains(templateKey)) {
-                            customIlKeyByInstance[param.thisObject] = firstCustom
-                        }
-
-                        val replaced = parts.map { if (it.startsWith("IL_")) templateKey else it }
-                            .distinct()
-                            .joinToString(",")
-                        param.result = replaced
-                        XposedBridge.log("${HookEntry.TAG}: Bridged custom key $firstCustom -> $templateKey for request")
-                    } catch (_: Throwable) {
-                    }
-                }
-            })
-        }
-
-        // Hook Preview DataSource so tapping a searched Israeli city loads real IMS + ECMWF preview
-        // AND keeps the searched city's real name & unique IL_ locationKey (so top title is correct & "הוסף" works!)
-        val previewCls = XposedHelpers.findClassIfExists(CLASS_PREVIEW_DATA_SOURCE, lpparam.classLoader)
-        if (previewCls != null) {
-            XposedBridge.hookAllMethods(previewCls, "transformWeatherInfoBeanToAttendFullWeather", object : XC_MethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    try {
-                        val customKey = customIlKeyByInstance[param.thisObject] ?: return
-                        val coords = parseCustomIlKey(customKey) ?: return
-                        val weatherBean = param.args.firstOrNull { it != null && (weatherBeanCls?.isInstance(it) == true || it.javaClass.name == CLASS_WEATHER_BEAN) } ?: return
-                        val context = AndroidAppHelper.currentApplication() ?: return
-                        val mode = ModConfig.getDefaultMode(context).let {
-                            if (it == WeatherSourceMode.ORIGINAL) WeatherSourceMode.IMS_HYBRID else it
-                        }
-                        val forecast = WeatherFetcher.fetch(coords.first, coords.second, mode) ?: return
-                        patchWeatherInfoBean(weatherBean, forecast)
-                        XposedBridge.log("${HookEntry.TAG}: Patched Preview weather for $customKey with ${forecast.sourceName}")
-                    } catch (t: Throwable) {
-                        XposedBridge.log("${HookEntry.TAG}: Preview patch error: ${t.message}")
-                    }
-                }
-
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    try {
-                        val customKey = customIlKeyByInstance[param.thisObject] ?: return
-                        val res = param.result ?: return
-                        if (res.javaClass.name != "com.oplus.weather.service.room.entities.cross.AttendFullWeather") return
-                        val context = AndroidAppHelper.currentApplication() ?: return
-                        val meta = resolveCustomCityMeta(param.thisObject, context, customKey) ?: return
-                        restoreCustomCityIdentity(res, meta)
-                    } catch (t: Throwable) {
-                        XposedBridge.log("${HookEntry.TAG}: Preview identity restore error: ${t.message}")
-                    }
-                }
-            })
-
-            XposedBridge.hookAllMethods(previewCls, "parsePreviewItems", object : XC_MethodHook() {
-                override fun afterHookedMethod(param: MethodHookParam) {
-                    try {
-                        val customKey = customIlKeyByInstance[param.thisObject] ?: return
-                        val context = AndroidAppHelper.currentApplication() ?: return
-                        val meta = resolveCustomCityMeta(param.thisObject, context, customKey) ?: return
-                        val list = param.result as? List<*> ?: return
-                        for (item in list) {
-                            if (item == null) continue
-                            restoreCityBeanIdentity(item, meta)
-                            // Also check inside Kotlin Pair or wrapper fields
-                            for (getter in arrayOf("getFirst", "getSecond", "getCityInfoBean", "getCityInfo")) {
-                                try {
-                                    val nested = XposedHelpers.callMethod(item, getter)
-                                    if (nested != null) restoreCityBeanIdentity(nested, meta)
-                                } catch (_: Throwable) {}
-                            }
-                        }
-                    } catch (_: Throwable) {
-                    }
-                }
-            })
-        }
-
-        // Hook resolveAttendCity so custom IL_ cities bridged via templateKey resolve back to the custom saved city
-        XposedBridge.hookAllMethods(dataSourceCls, "resolveAttendCity", object : XC_MethodHook() {
-            override fun beforeHookedMethod(param: MethodHookParam) {
-                try {
-                    val customKey = customIlKeyByInstance[param.thisObject] ?: return
-                    val found = XposedHelpers.callMethod(param.thisObject, "findAttendCityByRequestLocationKey", customKey)
-                    if (found != null) {
-                        param.result = found
-                    }
-                } catch (_: Throwable) {
-                }
-            }
-        })
-
         // Hook getTimeZone() and getTimezoneId() directly on AttendCity entities so
         // already-saved cities in Israel (like Jerusalem Governorate stored with UTC+3 / Asia/Hebron)
         // ALWAYS display exact Israel time (Asia/Jerusalem, UTC+2 winter / UTC+3 summer) everywhere in UI
         installIsraelTimezoneHooks(lpparam.classLoader)
 
-        XposedBridge.log("${HookEntry.TAG}: Hooked $CLASS_DATA_SOURCE (v2.0.0)")
+        XposedBridge.log("${HookEntry.TAG}: Hooked $CLASS_DATA_SOURCE (v2.1.0)")
     }
 
     private fun handleProcessWeatherInfo(
