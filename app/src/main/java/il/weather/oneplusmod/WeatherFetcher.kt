@@ -99,6 +99,7 @@ object WeatherFetcher {
         imsBackoffUntilMs = 0L
     }
 
+    @Synchronized
     private fun getImsLocations(): List<ImsStation> {
         cachedImsLocations?.let { if (it.isNotEmpty()) return it }
         val raw = httpGet("https://ims.gov.il/he/locations_info", timeoutMs = 4000, referer = "https://ims.gov.il/he/Forecasts")

@@ -69,7 +69,26 @@ object WeatherDataHook {
             }
         })
 
-        XposedBridge.log("${HookEntry.TAG}: Hooked $CLASS_DATA_SOURCE (v1.5.0)")
+        // Crash-guard: if an invalid weather icon ID (-1 / 0xffffffff) was previously cached in Room DB,
+        // catch Resources.NotFoundException in DailyTemperatureLineChartView.getWeatherIconHeightPx so app opens cleanly
+        val chartCls = XposedHelpers.findClassIfExists(
+            "com.oplus.weather.widget.DailyTemperatureLineChartView",
+            lpparam.classLoader
+        )
+        if (chartCls != null) {
+            XposedBridge.hookAllMethods(chartCls, "getWeatherIconHeightPx", object : de.robv.android.xposed.XC_MethodReplacement() {
+                override fun replaceHookedMethod(param: MethodHookParam): Any {
+                    return try {
+                        XposedBridge.invokeOriginalMethod(param.method, param.thisObject, param.args)
+                    } catch (t: Throwable) {
+                        XposedBridge.log("${HookEntry.TAG}: Guarded getWeatherIconHeightPx crash: ${t.message}")
+                        64f
+                    }
+                }
+            })
+        }
+
+        XposedBridge.log("${HookEntry.TAG}: Hooked $CLASS_DATA_SOURCE (v1.6.3)")
     }
 
     private fun handleProcessWeatherInfo(
@@ -217,9 +236,10 @@ object WeatherDataHook {
             XposedHelpers.setObjectField(observe, "windPower", Integer.valueOf(c.windPower))
             XposedHelpers.setObjectField(observe, "uvIndex", Integer.valueOf(c.uvIndex))
             XposedHelpers.setObjectField(observe, "visibility", Integer.valueOf(c.visibilityKm))
-            XposedHelpers.setObjectField(observe, "weatherCode", Integer.valueOf(c.weatherCode))
-            XposedHelpers.setObjectField(observe, "weatherIcon", Integer.valueOf(c.weatherCode))
-            XposedHelpers.setObjectField(observe, "localWeatherCode", c.weatherCode.toString())
+            // Preserve OnePlus weatherIcon / localWeatherCode to prevent invalid drawable resource IDs (#0xffffffff)
+            if (c.weatherCode in 1..18) {
+                XposedHelpers.setObjectField(observe, "weatherCode", Integer.valueOf(c.weatherCode))
+            }
 
             val origTs = XposedHelpers.getObjectField(observe, "forecastTimeSeconds") as? Long
             val tsVal = if (origTs != null && origTs > 10_000_000_000L) nowSec * 1000L else nowSec
@@ -249,9 +269,9 @@ object WeatherDataHook {
                     XposedHelpers.setObjectField(bean, "rainProbability", Integer.valueOf(h.precipProb))
                     XposedHelpers.setObjectField(bean, "rainPrecipitation", java.lang.Float.valueOf(h.rainMm))
                     XposedHelpers.setObjectField(bean, "snowPrecipitation", java.lang.Float.valueOf(h.snowMm))
-                    XposedHelpers.setObjectField(bean, "weatherCode", Integer.valueOf(h.weatherCode))
-                    XposedHelpers.setObjectField(bean, "weatherIcon", Integer.valueOf(h.weatherCode))
-                    XposedHelpers.setObjectField(bean, "localWeatherCode", Integer.valueOf(h.weatherCode))
+                    if (h.weatherCode in 1..18) {
+                        XposedHelpers.setObjectField(bean, "weatherCode", Integer.valueOf(h.weatherCode))
+                    }
                     XposedHelpers.setObjectField(bean, "windSpeed", Integer.valueOf(h.windSpeedKmh))
                     XposedHelpers.setObjectField(bean, "windDegrees", Integer.valueOf(h.windDegree))
                     XposedHelpers.setObjectField(bean, "uvIndex", Integer.valueOf(h.uvIndex))
@@ -281,12 +301,11 @@ object WeatherDataHook {
 
                     XposedHelpers.setObjectField(bean, "tempMax", java.lang.Double.valueOf(d.tempMaxC))
                     XposedHelpers.setObjectField(bean, "tempMin", java.lang.Double.valueOf(d.tempMinC))
-                    XposedHelpers.setObjectField(bean, "dayCode", Integer.valueOf(d.weatherCode))
-                    XposedHelpers.setObjectField(bean, "dayIcon", Integer.valueOf(d.weatherCode))
-                    XposedHelpers.setObjectField(bean, "dayLocalWeatherCode", Integer.valueOf(d.weatherCode))
-                    XposedHelpers.setObjectField(bean, "nightCode", Integer.valueOf(d.weatherCode))
-                    XposedHelpers.setObjectField(bean, "nightIcon", Integer.valueOf(d.weatherCode))
-                    XposedHelpers.setObjectField(bean, "nightLocalWeatherCode", Integer.valueOf(d.weatherCode))
+                    // Keep dayIcon / nightIcon / localWeatherCode intact so DailyTemperatureLineChartView never gets resource ID -1
+                    if (d.weatherCode in 1..18) {
+                        XposedHelpers.setObjectField(bean, "dayCode", Integer.valueOf(d.weatherCode))
+                        XposedHelpers.setObjectField(bean, "nightCode", Integer.valueOf(d.weatherCode))
+                    }
                     XposedHelpers.setIntField(bean, "precipitationProbability", d.precipProb)
                     XposedHelpers.setObjectField(bean, "dayWindSpeed", Integer.valueOf(d.windSpeedKmh))
                     XposedHelpers.setObjectField(bean, "dayWindDegree", Integer.valueOf(d.windDegree))
