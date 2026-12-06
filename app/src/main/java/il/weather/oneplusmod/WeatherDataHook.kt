@@ -144,6 +144,9 @@ object WeatherDataHook {
             ?: String.format(Locale.US, "%.2f_%.2f", lat, lon)
 
         val inIsrael = ModConfig.isInIsrael(lat, lon, countryCode, countryName)
+        if (inIsrael) {
+            fixIsraelTimezone(cityBean, attendCity)
+        }
         ModConfig.recordCity(context, KnownCity(cityKey, cityName, lat, lon, inIsrael))
 
         val mode = ModConfig.resolveEffectiveMode(context, cityKey, lat, lon, countryCode, countryName)
@@ -175,6 +178,7 @@ object WeatherDataHook {
      * and cancels any previous queued Toast so multi-city refresh stays clean.
      */
     private fun showForegroundToast(context: Context, msg: String) {
+        if (!ModConfig.isShowToast(context)) return
         if (!isAppInForeground()) return
         mainHandler.post {
             try {
@@ -315,6 +319,43 @@ object WeatherDataHook {
             XposedHelpers.getObjectField(obj, field)
         } catch (_: Throwable) {
             null
+        }
+    }
+
+    /**
+     * Fixes wrong timezone/DST offsets returned by HeyTap for certain Israeli cities
+     * (e.g., "Jerusalem Governorate" arriving with UTC+3 instead of Asia/Jerusalem UTC+2 in winter).
+     */
+    private fun fixIsraelTimezone(cityBean: Any?, attendCity: Any?) {
+        try {
+            val ilTz = java.util.TimeZone.getTimeZone("Asia/Jerusalem")
+            val offsetHours = ilTz.getOffset(System.currentTimeMillis()) / 3600000
+            val offsetColon = String.format(Locale.US, "%+03d:00", offsetHours)
+            val offsetCompact = String.format(Locale.US, "%+03d00", offsetHours)
+
+            fun fixField(target: Any?, getter: String, setter: String, preferIana: Boolean) {
+                if (target == null) return
+                try {
+                    val cur = XposedHelpers.callMethod(target, getter) as? String
+                    val fixed = when {
+                        cur == null -> if (preferIana) "Asia/Jerusalem" else offsetColon
+                        cur.contains("/") -> "Asia/Jerusalem"
+                        cur.startsWith("+") || cur.startsWith("-") ->
+                            if (cur.contains(":")) offsetColon else offsetCompact
+                        cur.equals("UTC", true) || cur.startsWith("GMT", true) -> "GMT$offsetColon"
+                        else -> if (preferIana) "Asia/Jerusalem" else offsetColon
+                    }
+                    if (fixed != cur) {
+                        XposedHelpers.callMethod(target, setter, fixed)
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+
+            fixField(cityBean, "getTimezone", "setTimezone", preferIana = false)
+            fixField(attendCity, "getTimeZone", "setTimeZone", preferIana = false)
+            fixField(attendCity, "getTimezoneId", "setTimezoneId", preferIana = true)
+        } catch (_: Throwable) {
         }
     }
 

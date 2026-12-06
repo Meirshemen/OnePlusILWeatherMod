@@ -30,6 +30,7 @@ object ModConfig {
     private const val KEY_CITY_OVERRIDES = "city_overrides_json"
     private const val KEY_KNOWN_CITIES = "known_cities_json"
     private const val KEY_LAST_STATUS = "last_status"
+    private const val KEY_SHOW_TOAST = "show_refresh_toast"
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -43,6 +44,13 @@ object ModConfig {
 
     fun isIsraelOnly(context: Context): Boolean =
         prefs(context).getBoolean(KEY_ISRAEL_ONLY, true)
+
+    fun isShowToast(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_SHOW_TOAST, false)
+
+    fun setShowToast(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_SHOW_TOAST, enabled).apply()
+    }
 
     fun setIsraelOnly(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_ISRAEL_ONLY, enabled).apply()

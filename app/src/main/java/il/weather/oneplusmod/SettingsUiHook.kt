@@ -23,6 +23,7 @@ object SettingsUiHook {
     private const val PREF_KEY_SOURCE = "il_weather_mod_source_pref"
     private const val PREF_KEY_CITIES = "il_weather_mod_cities_pref"
     private const val PREF_KEY_IL_ONLY = "il_weather_mod_il_only_pref"
+    private const val PREF_KEY_SHOW_TOAST = "il_weather_mod_toast_pref"
 
     fun install(lpparam: XC_LoadPackage.LoadPackageParam) {
         val fragCls = XposedHelpers.findClassIfExists(CLASS_SETTINGS_FRAGMENT, lpparam.classLoader)
@@ -113,6 +114,16 @@ object SettingsUiHook {
         }
         XposedHelpers.callMethod(category, "addPreference", ilOnlyPref)
 
+        val toastPref = createSwitchPreference(context, classLoader)
+        XposedHelpers.callMethod(toastPref, "setKey", PREF_KEY_SHOW_TOAST)
+        XposedHelpers.callMethod(toastPref, "setTitle", "הצג חיווי מקור ברענון")
+        XposedHelpers.callMethod(toastPref, "setSummary", "הודעה קופצת קצרה בכל עדכון תחזית")
+        setChangeListener(toastPref, changeListenerIface) { newVal ->
+            ModConfig.setShowToast(context, (newVal as? Boolean) ?: false)
+            true
+        }
+        XposedHelpers.callMethod(category, "addPreference", toastPref)
+
         refreshPreferenceSummaries(fragment)
     }
 
@@ -140,6 +151,11 @@ object SettingsUiHook {
         val ilOnlyPref = XposedHelpers.callMethod(screen, "findPreference", PREF_KEY_IL_ONLY)
         if (ilOnlyPref != null) {
             XposedHelpers.callMethod(ilOnlyPref, "setChecked", ModConfig.isIsraelOnly(context))
+        }
+
+        val toastPref = XposedHelpers.callMethod(screen, "findPreference", PREF_KEY_SHOW_TOAST)
+        if (toastPref != null) {
+            XposedHelpers.callMethod(toastPref, "setChecked", ModConfig.isShowToast(context))
         }
     }
 
