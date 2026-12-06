@@ -31,6 +31,7 @@ object ModConfig {
     private const val KEY_KNOWN_CITIES = "known_cities_json"
     private const val KEY_LAST_STATUS = "last_status"
     private const val KEY_SHOW_TOAST = "show_refresh_toast"
+    private const val KEY_TEMPLATE_LOC_KEY = "template_location_key"
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -50,6 +51,15 @@ object ModConfig {
 
     fun setShowToast(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_SHOW_TOAST, enabled).apply()
+    }
+
+    fun getTemplateLocationKey(context: Context): String? =
+        prefs(context).getString(KEY_TEMPLATE_LOC_KEY, null)?.takeIf { it.isNotBlank() && !it.startsWith("IL_") }
+
+    fun setTemplateLocationKey(context: Context, key: String) {
+        if (key.isNotBlank() && !key.startsWith("IL_")) {
+            prefs(context).edit().putString(KEY_TEMPLATE_LOC_KEY, key).apply()
+        }
     }
 
     fun setIsraelOnly(context: Context, enabled: Boolean) {

@@ -24,8 +24,10 @@ object WeatherDataHook {
     private const val CLASS_ATTEND_CITY = "com.oplus.weather.service.room.entities.IAttendCity"
     private const val CLASS_WEATHER_BEAN = "com.oplus.weather.service.network.WeatherInfoBean"
 
+    private const val CLASS_PREVIEW_DATA_SOURCE = "com.oplus.weather.service.network.datasource.WeatherInfoPreviewDataSource"
     private val mainHandler = Handler(Looper.getMainLooper())
     private var activeToast: Toast? = null
+    private val customIlKeyByInstance = java.util.Collections.synchronizedMap(java.util.WeakHashMap<Any, String>())
 
     fun install(lpparam: XC_LoadPackage.LoadPackageParam) {
         val dataSourceCls = XposedHelpers.findClassIfExists(CLASS_DATA_SOURCE, lpparam.classLoader)
@@ -87,6 +89,70 @@ object WeatherDataHook {
                 }
             })
         }
+
+        // Bridge custom "IL_<lat>_<lon>" cities (added via our Hebrew search) through HeyTap
+        // by substituting a real cached template locationKey on the outgoing request, then patching
+        // with IMS + ECMWF for the exact custom coordinates in both Preview and Main DataSource.
+        if (baseDsCls != null) {
+            XposedBridge.hookAllMethods(baseDsCls, "handlerLocationKey", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    try {
+                        val raw = param.result as? String ?: return
+                        if (!raw.contains("IL_")) return
+                        val context = AndroidAppHelper.currentApplication() ?: return
+                        val templateKey = ModConfig.getTemplateLocationKey(context) ?: return
+
+                        val parts = raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                        val firstCustom = parts.firstOrNull { it.startsWith("IL_") } ?: return
+                        customIlKeyByInstance[param.thisObject] = firstCustom
+
+                        val replaced = parts.map { if (it.startsWith("IL_")) templateKey else it }
+                            .distinct()
+                            .joinToString(",")
+                        param.result = replaced
+                        XposedBridge.log("${HookEntry.TAG}: Bridged custom key $firstCustom -> $templateKey for request")
+                    } catch (_: Throwable) {
+                    }
+                }
+            })
+        }
+
+        // Hook Preview DataSource so tapping a searched Israeli city loads real IMS + ECMWF preview
+        val previewCls = XposedHelpers.findClassIfExists(CLASS_PREVIEW_DATA_SOURCE, lpparam.classLoader)
+        if (previewCls != null) {
+            XposedBridge.hookAllMethods(previewCls, "transformWeatherInfoBeanToAttendFullWeather", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    try {
+                        val customKey = customIlKeyByInstance[param.thisObject] ?: return
+                        val coords = parseCustomIlKey(customKey) ?: return
+                        val weatherBean = param.args.firstOrNull { it != null && (weatherBeanCls?.isInstance(it) == true || it.javaClass.name == CLASS_WEATHER_BEAN) } ?: return
+                        val context = AndroidAppHelper.currentApplication() ?: return
+                        val mode = ModConfig.getDefaultMode(context).let {
+                            if (it == WeatherSourceMode.ORIGINAL) WeatherSourceMode.IMS_HYBRID else it
+                        }
+                        val forecast = WeatherFetcher.fetch(coords.first, coords.second, mode) ?: return
+                        patchWeatherInfoBean(weatherBean, forecast)
+                        XposedBridge.log("${HookEntry.TAG}: Patched Preview for $customKey with ${forecast.sourceName}")
+                    } catch (t: Throwable) {
+                        XposedBridge.log("${HookEntry.TAG}: Preview patch error: ${t.message}")
+                    }
+                }
+            })
+        }
+
+        // Hook resolveAttendCity so custom IL_ cities bridged via templateKey resolve back to the custom saved city
+        XposedBridge.hookAllMethods(dataSourceCls, "resolveAttendCity", object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                try {
+                    val customKey = customIlKeyByInstance[param.thisObject] ?: return
+                    val found = XposedHelpers.callMethod(param.thisObject, "findAttendCityByRequestLocationKey", customKey)
+                    if (found != null) {
+                        param.result = found
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        })
 
         // Hook getTimeZone() and getTimezoneId() directly on AttendCity entities so
         // already-saved cities in Israel (like Jerusalem Governorate stored with UTC+3 / Asia/Hebron)
@@ -163,9 +229,16 @@ object WeatherDataHook {
             return
         }
 
-        val cityKey = extractNonBlank(cityBean, "locationKey")
-            ?: extractNonBlank(attendCity, "locationKey")
+        val cityKey = extractNonBlank(attendCity, "locationKey")
+            ?: extractNonBlank(cityBean, "locationKey")
             ?: String.format(Locale.US, "%.2f_%.2f", lat, lon)
+        if (!cityKey.startsWith("IL_") && !cityKey.contains("_")) {
+            ModConfig.setTemplateLocationKey(context, cityKey)
+        } else {
+            extractNonBlank(cityBean, "locationKey")?.let {
+                if (!it.startsWith("IL_")) ModConfig.setTemplateLocationKey(context, it)
+            }
+        }
 
         val inIsrael = ModConfig.isInIsrael(lat, lon, countryCode, countryName)
         if (inIsrael) {
@@ -423,6 +496,15 @@ object WeatherDataHook {
             fixField(attendCity, "getTimezoneId", "setTimezoneId", preferIana = true)
         } catch (_: Throwable) {
         }
+    }
+
+    private fun parseCustomIlKey(key: String): Pair<Double, Double>? {
+        if (!key.startsWith("IL_")) return null
+        val parts = key.removePrefix("IL_").split("_")
+        if (parts.size != 2) return null
+        val lat = parts[0].toDoubleOrNull() ?: return null
+        val lon = parts[1].toDoubleOrNull() ?: return null
+        return Pair(lat, lon)
     }
 
     private fun extractNonZeroDouble(obj: Any?, field: String): Double? {
