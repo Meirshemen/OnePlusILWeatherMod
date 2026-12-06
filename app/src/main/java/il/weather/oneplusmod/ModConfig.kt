@@ -32,6 +32,7 @@ object ModConfig {
     private const val KEY_LAST_STATUS = "last_status"
     private const val KEY_SHOW_TOAST = "show_refresh_toast"
     private const val KEY_TEMPLATE_LOC_KEY = "template_location_key"
+    private const val KEY_CUSTOM_CITIES = "custom_il_cities_meta"
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -59,6 +60,36 @@ object ModConfig {
     fun setTemplateLocationKey(context: Context, key: String) {
         if (key.isNotBlank() && !key.startsWith("IL_")) {
             prefs(context).edit().putString(KEY_TEMPLATE_LOC_KEY, key).apply()
+        }
+    }
+
+    fun saveCustomCityMeta(context: Context, locKey: String, name: String, region: String, lat: Double, lon: Double) {
+        val p = prefs(context)
+        val raw = p.getString(KEY_CUSTOM_CITIES, "{}") ?: "{}"
+        val json = try { JSONObject(raw) } catch (_: Throwable) { JSONObject() }
+        val obj = JSONObject().apply {
+            put("name", name)
+            put("region", region)
+            put("lat", lat)
+            put("lon", lon)
+        }
+        json.put(locKey, obj)
+        p.edit().putString(KEY_CUSTOM_CITIES, json.toString()).apply()
+    }
+
+    fun getCustomCityMeta(context: Context, locKey: String): KnownCity? {
+        val raw = prefs(context).getString(KEY_CUSTOM_CITIES, "{}") ?: "{}"
+        return try {
+            val obj = JSONObject(raw).optJSONObject(locKey) ?: return null
+            KnownCity(
+                key = locKey,
+                name = obj.optString("name", ""),
+                lat = obj.optDouble("lat", 0.0),
+                lon = obj.optDouble("lon", 0.0),
+                isIsrael = true
+            ).takeIf { it.name.isNotBlank() }
+        } catch (_: Throwable) {
+            null
         }
     }
 

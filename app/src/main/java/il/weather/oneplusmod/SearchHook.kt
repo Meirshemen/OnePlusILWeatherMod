@@ -123,6 +123,9 @@ object SearchHook {
                 XposedHelpers.callMethod(bean, "setTimezone", "Asia/Jerusalem")
                 XposedHelpers.callMethod(bean, "setLanguage", "iw-IL")
 
+                android.app.AndroidAppHelper.currentApplication()?.let { appCtx ->
+                    ModConfig.saveCustomCityMeta(appCtx, locKey, hit.nameHe, hit.region, hit.lat, hit.lon)
+                }
                 val local = XposedHelpers.callMethod(serviceInstance, "resultToCityInfoLocal", bean)
                 if (local != null) {
                     locals.add(local)

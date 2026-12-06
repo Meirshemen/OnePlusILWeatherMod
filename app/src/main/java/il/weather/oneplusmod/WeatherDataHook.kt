@@ -104,7 +104,10 @@ object WeatherDataHook {
 
                         val parts = raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
                         val firstCustom = parts.firstOrNull { it.startsWith("IL_") } ?: return
-                        customIlKeyByInstance[param.thisObject] = firstCustom
+                        // Only record for resolveAttendCity redirect when templateKey itself wasn't already requested
+                        if (!parts.contains(templateKey)) {
+                            customIlKeyByInstance[param.thisObject] = firstCustom
+                        }
 
                         val replaced = parts.map { if (it.startsWith("IL_")) templateKey else it }
                             .distinct()
@@ -118,6 +121,7 @@ object WeatherDataHook {
         }
 
         // Hook Preview DataSource so tapping a searched Israeli city loads real IMS + ECMWF preview
+        // AND keeps the searched city's real name & unique IL_ locationKey (so top title is correct & "הוסף" works!)
         val previewCls = XposedHelpers.findClassIfExists(CLASS_PREVIEW_DATA_SOURCE, lpparam.classLoader)
         if (previewCls != null) {
             XposedBridge.hookAllMethods(previewCls, "transformWeatherInfoBeanToAttendFullWeather", object : XC_MethodHook() {
@@ -132,9 +136,45 @@ object WeatherDataHook {
                         }
                         val forecast = WeatherFetcher.fetch(coords.first, coords.second, mode) ?: return
                         patchWeatherInfoBean(weatherBean, forecast)
-                        XposedBridge.log("${HookEntry.TAG}: Patched Preview for $customKey with ${forecast.sourceName}")
+                        XposedBridge.log("${HookEntry.TAG}: Patched Preview weather for $customKey with ${forecast.sourceName}")
                     } catch (t: Throwable) {
                         XposedBridge.log("${HookEntry.TAG}: Preview patch error: ${t.message}")
+                    }
+                }
+
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    try {
+                        val customKey = customIlKeyByInstance[param.thisObject] ?: return
+                        val res = param.result ?: return
+                        if (res.javaClass.name != "com.oplus.weather.service.room.entities.cross.AttendFullWeather") return
+                        val context = AndroidAppHelper.currentApplication() ?: return
+                        val meta = resolveCustomCityMeta(param.thisObject, context, customKey) ?: return
+                        restoreCustomCityIdentity(res, meta)
+                    } catch (t: Throwable) {
+                        XposedBridge.log("${HookEntry.TAG}: Preview identity restore error: ${t.message}")
+                    }
+                }
+            })
+
+            XposedBridge.hookAllMethods(previewCls, "parsePreviewItems", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    try {
+                        val customKey = customIlKeyByInstance[param.thisObject] ?: return
+                        val context = AndroidAppHelper.currentApplication() ?: return
+                        val meta = resolveCustomCityMeta(param.thisObject, context, customKey) ?: return
+                        val list = param.result as? List<*> ?: return
+                        for (item in list) {
+                            if (item == null) continue
+                            restoreCityBeanIdentity(item, meta)
+                            // Also check inside Kotlin Pair or wrapper fields
+                            for (getter in arrayOf("getFirst", "getSecond", "getCityInfoBean", "getCityInfo")) {
+                                try {
+                                    val nested = XposedHelpers.callMethod(item, getter)
+                                    if (nested != null) restoreCityBeanIdentity(nested, meta)
+                                } catch (_: Throwable) {}
+                            }
+                        }
+                    } catch (_: Throwable) {
                     }
                 }
             })
@@ -159,7 +199,7 @@ object WeatherDataHook {
         // ALWAYS display exact Israel time (Asia/Jerusalem, UTC+2 winter / UTC+3 summer) everywhere in UI
         installIsraelTimezoneHooks(lpparam.classLoader)
 
-        XposedBridge.log("${HookEntry.TAG}: Hooked $CLASS_DATA_SOURCE (v1.7.0)")
+        XposedBridge.log("${HookEntry.TAG}: Hooked $CLASS_DATA_SOURCE (v2.0.0)")
     }
 
     private fun handleProcessWeatherInfo(
@@ -313,7 +353,9 @@ object WeatherDataHook {
             XposedHelpers.setObjectField(observe, "windDegree", Integer.valueOf(c.windDegree))
             XposedHelpers.setObjectField(observe, "windPower", Integer.valueOf(c.windPower))
             XposedHelpers.setObjectField(observe, "uvIndex", Integer.valueOf(c.uvIndex))
-            XposedHelpers.setObjectField(observe, "visibility", Integer.valueOf(c.visibilityKm))
+            val origVis = XposedHelpers.getObjectField(observe, "visibility") as? Int
+            val visVal = if (origVis == null || origVis >= 100) c.visibilityKm * 1000 else c.visibilityKm
+            XposedHelpers.setObjectField(observe, "visibility", Integer.valueOf(visVal))
             // Preserve OnePlus weatherIcon / localWeatherCode to prevent invalid drawable resource IDs (#0xffffffff)
             if (c.weatherCode in 1..18) {
                 XposedHelpers.setObjectField(observe, "weatherCode", Integer.valueOf(c.weatherCode))
@@ -434,26 +476,12 @@ object WeatherDataHook {
             val hook = object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     try {
-                        val obj = param.thisObject ?: return
-                        val lat = extractNonZeroDouble(obj, "latitude") ?: return
-                        val lon = extractNonZeroDouble(obj, "longitude") ?: return
-                        if (lat !in 29.40..33.40 || lon !in 34.20..35.95) return
-
-                        val cur = param.result as? String
-                        val ilTz = java.util.TimeZone.getTimeZone("Asia/Jerusalem")
-                        val offsetHours = ilTz.getOffset(System.currentTimeMillis()) / 3600000
-                        val offsetColon = String.format(Locale.US, "%+03d:00", offsetHours)
-                        val offsetCompact = String.format(Locale.US, "%+03d00", offsetHours)
-                        val isIdMethod = param.method.name.contains("Id", ignoreCase = true)
-
-                        param.result = when {
-                            isIdMethod -> "Asia/Jerusalem"
-                            cur == null -> offsetColon
-                            cur.contains("/") -> "Asia/Jerusalem"
-                            cur.startsWith("+") || cur.startsWith("-") ->
-                                if (cur.contains(":")) offsetColon else offsetCompact
-                            cur.startsWith("GMT", true) -> "GMT$offsetColon"
-                            else -> offsetColon
+                        val cur = param.result as? String ?: return
+                        // Only override known-wrong Israel-area timezones (Asia/Hebron or Asia/Gaza) -> Asia/Jerusalem.
+                        // Works on AssociationAttendCity, CompositionAttendCity, AND CityInfoLocal (which has no lat/lon),
+                        // while never touching already-valid timezones like Bnei Brak's!
+                        if (cur.contains("Hebron", ignoreCase = true) || cur.contains("Gaza", ignoreCase = true)) {
+                            param.result = "Asia/Jerusalem"
                         }
                     } catch (_: Throwable) {
                     }
@@ -476,13 +504,11 @@ object WeatherDataHook {
                 if (target == null) return
                 try {
                     val cur = XposedHelpers.callMethod(target, getter) as? String
-                    val fixed = when {
-                        cur == null -> if (preferIana) "Asia/Jerusalem" else offsetColon
-                        cur.contains("/") -> "Asia/Jerusalem"
-                        cur.startsWith("+") || cur.startsWith("-") ->
-                            if (cur.contains(":")) offsetColon else offsetCompact
-                        cur.equals("UTC", true) || cur.startsWith("GMT", true) -> "GMT$offsetColon"
-                        else -> if (preferIana) "Asia/Jerusalem" else offsetColon
+                    if (cur == null) return
+                    val fixed = if (cur.contains("Hebron", ignoreCase = true) || cur.contains("Gaza", ignoreCase = true)) {
+                        "Asia/Jerusalem"
+                    } else {
+                        return
                     }
                     if (fixed != cur) {
                         XposedHelpers.callMethod(target, setter, fixed)
@@ -496,6 +522,62 @@ object WeatherDataHook {
             fixField(attendCity, "getTimezoneId", "setTimezoneId", preferIana = true)
         } catch (_: Throwable) {
         }
+    }
+
+    private fun resolveCustomCityMeta(dsInstance: Any, context: Context, customKey: String): KnownCity? {
+        // 1. Try attendCityMap on WeatherInfoBaseDataSource
+        try {
+            val map = XposedHelpers.callMethod(dsInstance, "getAttendCityMap") as? Map<*, *>
+            val ac = map?.get(customKey)
+            if (ac != null) {
+                val n = extractNonBlank(ac, "cityName") ?: extractNonBlank(ac, "placeName")
+                val la = extractNonZeroDouble(ac, "latitude")
+                val lo = extractNonZeroDouble(ac, "longitude")
+                if (n != null && la != null && lo != null) {
+                    return KnownCity(customKey, n, la, lo, true)
+                }
+            }
+        } catch (_: Throwable) {}
+        // 2. Fallback to persisted SharedPreferences metadata from SearchHook
+        ModConfig.getCustomCityMeta(context, customKey)?.let { return it }
+        // 3. Fallback to coords only
+        val coords = parseCustomIlKey(customKey) ?: return null
+        return KnownCity(customKey, customKey, coords.first, coords.second, true)
+    }
+
+    private fun restoreCustomCityIdentity(fullWeather: Any, meta: KnownCity) {
+        val targets = listOfNotNull(
+            try { XposedHelpers.getObjectField(fullWeather, "attendCity") } catch (_: Throwable) { null },
+            try { XposedHelpers.getObjectField(fullWeather, "associationAttendCity") } catch (_: Throwable) { null }
+        )
+        for (t in targets) {
+            try { XposedHelpers.callMethod(t, "setCityName", meta.name) } catch (_: Throwable) {}
+            try { XposedHelpers.callMethod(t, "setCityNameEn", meta.name) } catch (_: Throwable) {}
+            try { XposedHelpers.callMethod(t, "setPlaceName", meta.name) } catch (_: Throwable) {}
+            try { XposedHelpers.callMethod(t, "setLocationKey", meta.key) } catch (_: Throwable) {}
+            try { XposedHelpers.callMethod(t, "setLatitude", meta.lat) } catch (_: Throwable) {}
+            try { XposedHelpers.callMethod(t, "setLongitude", meta.lon) } catch (_: Throwable) {}
+            try { XposedHelpers.callMethod(t, "setCountryCode", "IL") } catch (_: Throwable) {}
+            try { XposedHelpers.callMethod(t, "setCountryName", "ישראל") } catch (_: Throwable) {}
+            try { XposedHelpers.callMethod(t, "setLocationCity", false) } catch (_: Throwable) {}
+            try { XposedHelpers.callMethod(t, "setAttendCity", false) } catch (_: Throwable) {}
+            try { XposedHelpers.callMethod(t, "setManuallyAdd", true) } catch (_: Throwable) {}
+            try { XposedHelpers.callMethod(t, "setTimezoneId", "Asia/Jerusalem") } catch (_: Throwable) {}
+        }
+    }
+
+    private fun restoreCityBeanIdentity(obj: Any, meta: KnownCity) {
+        if (!obj.javaClass.name.contains("CityInfoBean")) return
+        try { XposedHelpers.callMethod(obj, "setCityName", meta.name) } catch (_: Throwable) {}
+        try { XposedHelpers.callMethod(obj, "setCityNameEn", meta.name) } catch (_: Throwable) {}
+        try { XposedHelpers.callMethod(obj, "setPlaceName", meta.name) } catch (_: Throwable) {}
+        try { XposedHelpers.callMethod(obj, "setHighlightDisplayName", meta.name) } catch (_: Throwable) {}
+        try { XposedHelpers.callMethod(obj, "setLocationKey", meta.key) } catch (_: Throwable) {}
+        try { XposedHelpers.callMethod(obj, "setLatitude", meta.lat) } catch (_: Throwable) {}
+        try { XposedHelpers.callMethod(obj, "setLongitude", meta.lon) } catch (_: Throwable) {}
+        try { XposedHelpers.callMethod(obj, "setCountryID", "IL") } catch (_: Throwable) {}
+        try { XposedHelpers.callMethod(obj, "setCountryName", "ישראל") } catch (_: Throwable) {}
+        try { XposedHelpers.callMethod(obj, "setTimezone", "Asia/Jerusalem") } catch (_: Throwable) {}
     }
 
     private fun parseCustomIlKey(key: String): Pair<Double, Double>? {
