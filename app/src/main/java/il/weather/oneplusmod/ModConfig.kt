@@ -1,0 +1,139 @@
+package il.weather.oneplusmod
+
+import android.content.Context
+import android.content.SharedPreferences
+import org.json.JSONObject
+
+enum class WeatherSourceMode(val key: String, val labelHe: String) {
+    IMS_HYBRID("ims_hybrid", "הכי מדויק לישראל (IMS + ECMWF)"),
+    OPEN_METEO("open_meteo", "Open-Meteo (ECMWF / ICON)"),
+    ORIGINAL("original", "מקור מקורי (OnePlus)");
+
+    companion object {
+        fun fromKey(key: String?): WeatherSourceMode =
+            entries.firstOrNull { it.key == key } ?: IMS_HYBRID
+    }
+}
+
+data class KnownCity(
+    val key: String,
+    val name: String,
+    val lat: Double,
+    val lon: Double,
+    val isIsrael: Boolean
+)
+
+object ModConfig {
+    private const val PREF_NAME = "il_weather_mod_prefs"
+    private const val KEY_DEFAULT_MODE = "default_mode"
+    private const val KEY_ISRAEL_ONLY = "israel_only"
+    private const val KEY_CITY_OVERRIDES = "city_overrides_json"
+    private const val KEY_KNOWN_CITIES = "known_cities_json"
+
+    private fun prefs(context: Context): SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+
+    fun getDefaultMode(context: Context): WeatherSourceMode =
+        WeatherSourceMode.fromKey(prefs(context).getString(KEY_DEFAULT_MODE, WeatherSourceMode.IMS_HYBRID.key))
+
+    fun setDefaultMode(context: Context, mode: WeatherSourceMode) {
+        prefs(context).edit().putString(KEY_DEFAULT_MODE, mode.key).apply()
+    }
+
+    fun isIsraelOnly(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_ISRAEL_ONLY, true)
+
+    fun setIsraelOnly(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_ISRAEL_ONLY, enabled).apply()
+    }
+
+    fun isInIsrael(lat: Double, lon: Double, countryCode: String?, countryName: String?): Boolean {
+        if (countryCode.equals("IL", ignoreCase = true)) return true
+        if (countryName != null && (countryName.contains("Israel", true) || countryName.contains("ישראל"))) {
+            return true
+        }
+        return lat in 29.40..33.40 && lon in 34.20..35.95
+    }
+
+    fun getCityOverride(context: Context, cityKey: String): WeatherSourceMode? {
+        val raw = prefs(context).getString(KEY_CITY_OVERRIDES, "{}") ?: "{}"
+        return try {
+            val json = JSONObject(raw)
+            if (json.has(cityKey) && !json.isNull(cityKey)) {
+                WeatherSourceMode.fromKey(json.optString(cityKey))
+            } else {
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun setCityOverride(context: Context, cityKey: String, mode: WeatherSourceMode?) {
+        val p = prefs(context)
+        val raw = p.getString(KEY_CITY_OVERRIDES, "{}") ?: "{}"
+        val json = try { JSONObject(raw) } catch (_: Throwable) { JSONObject() }
+        if (mode == null) {
+            json.remove(cityKey)
+        } else {
+            json.put(cityKey, mode.key)
+        }
+        p.edit().putString(KEY_CITY_OVERRIDES, json.toString()).apply()
+    }
+
+    fun resolveEffectiveMode(
+        context: Context,
+        cityKey: String,
+        lat: Double,
+        lon: Double,
+        countryCode: String?,
+        countryName: String?
+    ): WeatherSourceMode {
+        val override = getCityOverride(context, cityKey)
+        if (override != null) return override
+        val inIsrael = isInIsrael(lat, lon, countryCode, countryName)
+        if (isIsraelOnly(context) && !inIsrael) {
+            return WeatherSourceMode.ORIGINAL
+        }
+        return getDefaultMode(context)
+    }
+
+    fun recordCity(context: Context, city: KnownCity) {
+        if (city.key.isBlank() || city.name.isBlank()) return
+        val p = prefs(context)
+        val raw = p.getString(KEY_KNOWN_CITIES, "{}") ?: "{}"
+        val json = try { JSONObject(raw) } catch (_: Throwable) { JSONObject() }
+        val entry = JSONObject().apply {
+            put("name", city.name)
+            put("lat", city.lat)
+            put("lon", city.lon)
+            put("isIsrael", city.isIsrael)
+        }
+        json.put(city.key, entry)
+        p.edit().putString(KEY_KNOWN_CITIES, json.toString()).apply()
+    }
+
+    fun getKnownCities(context: Context): List<KnownCity> {
+        val raw = prefs(context).getString(KEY_KNOWN_CITIES, "{}") ?: "{}"
+        val list = mutableListOf<KnownCity>()
+        try {
+            val json = JSONObject(raw)
+            val keys = json.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val obj = json.optJSONObject(k) ?: continue
+                list.add(
+                    KnownCity(
+                        key = k,
+                        name = obj.optString("name", k),
+                        lat = obj.optDouble("lat", 0.0),
+                        lon = obj.optDouble("lon", 0.0),
+                        isIsrael = obj.optBoolean("isIsrael", false)
+                    )
+                )
+            }
+        } catch (_: Throwable) {
+        }
+        return list.sortedWith(compareByDescending<KnownCity> { it.isIsrael }.thenBy { it.name })
+    }
+}

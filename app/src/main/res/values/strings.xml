@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OnePlus IL Weather Mod</string>
+    <string name="xposed_description">מחליף את מקור הנתונים באפליקציית מזג האוויר של OnePlus למקור מדויק לישראל (IMS + Open-Meteo ECMWF) עם שליטה לפי עיר מתוך הגדרות האפליקציה.</string>
+</resources>
