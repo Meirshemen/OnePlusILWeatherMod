@@ -12,12 +12,29 @@
             android:value="true" />
         <meta-data
             android:name="xposeddescription"
-            android:value="Forces Israel Meteorological Service (IMS) only forecasts for OnePlus Weather" />
+            android:value="Replaces OnePlus Weather forecast data with Israel Meteorological Service (IMS) only" />
         <meta-data
             android:name="xposedminversion"
-            android:value="82" />
+            android:value="93" />
+        <meta-data
+            android:name="xposedsharedprefs"
+            android:value="true" />
         <meta-data
             android:name="xposedscope"
             android:resource="@array/xposed_scope" />
+
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="true"
+            android:label="OnePlus IL Weather (IMS)">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="de.robv.android.xposed.category.MODULE_SETTINGS" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
     </application>
 </manifest>

@@ -39,7 +39,11 @@ object ImsOnlyFetcher {
     @Volatile
     private var cachedCities: List<ImsCity>? = null
 
-    /** Fetches all official IMS locations dynamically and caches them in memory */
+    @Volatile
+    private var lastForecast: Pair<Long, ImsForecast>? = null
+
+    private const val CACHE_TTL_MS = 10 * 60 * 1000L // 10 minutes
+
     fun loadAllCities(): List<ImsCity> {
         cachedCities?.let { if (it.isNotEmpty()) return it }
 
@@ -70,7 +74,6 @@ object ImsOnlyFetcher {
                 }
             }
         } catch (_: Exception) {
-            // Fallback to core cities if network fails
         } finally {
             conn.disconnect()
         }
@@ -98,9 +101,26 @@ object ImsOnlyFetcher {
         return cities.minByOrNull { haversineKm(lat, lon, it.lat, it.lon) } ?: cities.first()
     }
 
-    /** Fetches IMS-only forecast without any global fallback */
+    fun fetchForecastByCityId(cityId: Int): ImsForecast? {
+        val now = System.currentTimeMillis()
+        lastForecast?.let { (ts, cached) ->
+            if (cached.cityId == cityId && (now - ts) < CACHE_TTL_MS) return cached
+        }
+        val city = loadAllCities().firstOrNull { it.id == cityId }
+            ?: ImsCity(cityId, "IMS #$cityId", 32.0853, 34.7818)
+        return fetchForCity(city)
+    }
+
     fun fetchForecast(lat: Double, lon: Double): ImsForecast? {
         val city = findNearestCity(lat, lon)
+        val now = System.currentTimeMillis()
+        lastForecast?.let { (ts, cached) ->
+            if (cached.cityId == city.id && (now - ts) < CACHE_TTL_MS) return cached
+        }
+        return fetchForCity(city)
+    }
+
+    private fun fetchForCity(city: ImsCity): ImsForecast? {
         val url = URL("https://ims.gov.il/he/full_forecast_data/${city.id}")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -113,7 +133,11 @@ object ImsOnlyFetcher {
         return try {
             if (conn.responseCode != 200) return null
             val body = conn.inputStream.bufferedReader().use { it.readText() }
-            parseImsJson(city, body)
+            val parsed = parseImsJson(city, body)
+            if (parsed != null) {
+                lastForecast = System.currentTimeMillis() to parsed
+            }
+            parsed
         } catch (_: Exception) {
             null
         } finally {
