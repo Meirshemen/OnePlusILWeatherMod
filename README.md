@@ -1,10 +1,3 @@
-# OnePlus IL Weather Mod (LSPosed) v1.5.0
+# OnePlusILWeatherMod (IMS Only)
 
-מודול LSPosed לאפליקציית מזג האוויר של OnePlus (`net.oneplus.weather`) עם עיצוב COUI מקורי, תמיכה מלאה בשירות המטאורולוגי הישראלי (IMS) + Open-Meteo (ECMWF/ICON), ושליטה לפי עיר ישירות מתוך הגדרות האפליקציה.
-
-### מה חדש ב-v1.5.0
-- יישור מדויק של תחזית שעתית לפי שעה ותחזית יומית לפי תאריך (ללא סטייה של שעה/יום).
-- זיהוי קואורדינטות אמין גם לערים שנוספו ידנית ולשמות עם קידומות כמו "מחוז ירושלים" / "Jerusalem District".
-- משיכה מקבילית של `now_analysis` + `forecast_data` מ-IMS (מהיר פי 2) עם Cooldown אוטומטי אם שרתי IMS לא זמינים.
-- הצגת Toast רק כשהאפליקציה בחזית (מונע קפיצות Toast בזמן סנכרון רקע של ווידג'טים).
-- רענון אוטומטי של מסך ההגדרות (`onResume`) + כפתור "נקה רשימה" ברשימת הערים.
+LSPosed module for `net.oneplus.weather` / `com.coloros.weather.service` using **Israel Meteorological Service (IMS)** data exclusively (`ims.gov.il/he/locations_info` + `full_forecast_data`).

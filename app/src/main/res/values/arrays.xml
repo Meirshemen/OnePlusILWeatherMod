@@ -2,5 +2,6 @@
 <resources>
     <string-array name="xposed_scope">
         <item>net.oneplus.weather</item>
+        <item>com.coloros.weather.service</item>
     </string-array>
 </resources>
