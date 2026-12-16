@@ -21,7 +21,7 @@ class SettingsActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val prefs = Prefs.getWritablePrefs(this)
+        val cfg = Prefs.readConfig(this)
         val dp = resources.displayMetrics.density
         fun px(v: Int) = (v * dp).toInt()
 
@@ -52,14 +52,13 @@ class SettingsActivity : Activity() {
         root.addView(title)
 
         val subtitle = TextView(this).apply {
-            text = "גרסה 2.2-IMS • השירות המטאורולוגי הישראלי בלבד"
+            text = "גרסה 2.6-IMS • השירות המטאורולוגי הישראלי בלבד (זמין גם בהגדרות אפליקציית מזג האוויר)"
             textSize = 13f
             setTextColor(Color.parseColor("#AAAAAA"))
             setPadding(0, 0, 0, px(20))
         }
         root.addView(subtitle)
 
-        // Card 1: Toggles
         val toggleCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg()
@@ -70,14 +69,14 @@ class SettingsActivity : Activity() {
             text = "הפעל תחזית IMS בלבד"
             textSize = 16f
             setTextColor(Color.WHITE)
-            isChecked = prefs.getBoolean(Prefs.KEY_ENABLED, true)
+            isChecked = cfg.enabled
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
             setPadding(0, px(6), 0, px(14))
             setOnCheckedChangeListener { _, isChecked ->
-                prefs.edit().putBoolean(Prefs.KEY_ENABLED, isChecked).apply()
+                Prefs.saveConfig(this@SettingsActivity, enabled = isChecked, bustCache = true)
             }
         }
         toggleCard.addView(enableSwitch)
@@ -86,20 +85,19 @@ class SettingsActivity : Activity() {
             text = "לוגים מפורטים ב-LSPosed"
             textSize = 15f
             setTextColor(Color.parseColor("#DDDDDD"))
-            isChecked = prefs.getBoolean(Prefs.KEY_DEBUG_LOG, true)
+            isChecked = cfg.debugLog
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
             setPadding(0, px(6), 0, px(6))
             setOnCheckedChangeListener { _, isChecked ->
-                prefs.edit().putBoolean(Prefs.KEY_DEBUG_LOG, isChecked).apply()
+                Prefs.saveConfig(this@SettingsActivity, debugLog = isChecked)
             }
         }
         toggleCard.addView(debugSwitch)
         root.addView(toggleCard)
 
-        // Card 2: City Picker
         val cityCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg()
@@ -111,15 +109,14 @@ class SettingsActivity : Activity() {
         }
 
         val cityHeader = TextView(this).apply {
-            text = "עיר ב-IMS"
+            text = "מצב עיר ב-IMS"
             textSize = 14f
             setTextColor(Color.parseColor("#AAAAAA"))
         }
         cityCard.addView(cityHeader)
 
-        val savedCityName = prefs.getString(Prefs.KEY_CITY_NAME, "אוטומטי (לפי מיקום)") ?: "אוטומטי (לפי מיקום)"
         val selectedCityText = TextView(this).apply {
-            text = savedCityName
+            text = cfg.cityName
             textSize = 18f
             setTextColor(Color.WHITE)
             setPadding(0, px(4), 0, px(12))
@@ -138,28 +135,22 @@ class SettingsActivity : Activity() {
                     Toast.makeText(this@SettingsActivity, "רשימת הערים עדיין נטענת...", Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                val labels = arrayOf("אוטומטי (לפי מיקום)") + cities.map { "${it.name} (#${it.id})" }.toTypedArray()
+                val labels = arrayOf(Prefs.DEFAULT_CITY_LABEL) + cities.map { "${it.name} (#${it.id})" }.toTypedArray()
                 AlertDialog.Builder(this@SettingsActivity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                     .setTitle("בחר עיר מהשירות המטאורולוגי")
                     .setItems(labels) { _, which ->
                         if (which == 0) {
-                            prefs.edit()
-                                .putInt(Prefs.KEY_CITY_ID, -1)
-                                .putString(Prefs.KEY_CITY_NAME, "אוטומטי (לפי מיקום)")
-                                .apply()
-                            selectedCityText.text = "אוטומטי (לפי מיקום)"
+                            Prefs.saveConfig(this@SettingsActivity, cityId = -1, cityName = Prefs.DEFAULT_CITY_LABEL, bustCache = true)
+                            selectedCityText.text = Prefs.DEFAULT_CITY_LABEL
                         } else {
                             val chosen = cities[which - 1]
                             val label = "${chosen.name} (#${chosen.id})"
-                            prefs.edit()
-                                .putInt(Prefs.KEY_CITY_ID, chosen.id)
-                                .putString(Prefs.KEY_CITY_NAME, label)
-                                .apply()
+                            Prefs.saveConfig(this@SettingsActivity, cityId = chosen.id, cityName = label, bustCache = true)
                             selectedCityText.text = label
                         }
                         Toast.makeText(
                             this@SettingsActivity,
-                            "נשמר! בצע עצירה כפויה לאפליקציית מזג האוויר לרענון.",
+                            "נשמר! רענן את אפליקציית מזג האוויר.",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
@@ -169,7 +160,6 @@ class SettingsActivity : Activity() {
         cityCard.addView(pickCityBtn)
         root.addView(cityCard)
 
-        // Card 3: Live Test & Status
         val testCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg()
@@ -198,20 +188,23 @@ class SettingsActivity : Activity() {
             setPadding(px(12), px(10), px(12), px(10))
             setOnClickListener {
                 statusText.text = "מושך תחזית חיה מ-IMS..."
-                val selectedCityId = prefs.getInt(Prefs.KEY_CITY_ID, -1)
+                val curCfg = Prefs.readConfig(this@SettingsActivity)
                 Thread {
-                    val forecast = if (selectedCityId > 0) {
-                        ImsOnlyFetcher.fetchForecastByCityId(selectedCityId)
+                    val forecast = if (curCfg.cityId > 0) {
+                        ImsOnlyFetcher.fetchForecastByCityId(curCfg.cityId, forceRefresh = true)
                     } else {
-                        ImsOnlyFetcher.fetchForecast(32.0834, 34.8344)
+                        ImsOnlyFetcher.fetchForecast(32.0834, 34.8344, forceRefresh = true)
                     }
                     runOnUiThread {
                         if (forecast != null) {
                             val today = forecast.daily.firstOrNull()
-                            val range = if (today != null) "${today.minTemp}°–${today.maxTemp}°" else ""
+                            val minStr = today?.minTemp?.toString() ?: "-"
+                            val maxStr = today?.maxTemp?.toString() ?: "-"
+                            val range = if (today != null) "${minStr}°–${maxStr}°" else ""
                             statusText.text = "הצלחה! ${forecast.cityName}: כעת ${forecast.currentTemp}° ($range) | ימים: ${forecast.daily.size}"
                         } else {
-                            statusText.text = "שגיאה מ-IMS: ${ImsOnlyFetcher.lastError ?: "לא ידוע"}"
+                            val errMsg = ImsOnlyFetcher.lastError ?: "לא ידוע"
+                            statusText.text = "שגיאה מ-IMS: $errMsg"
                         }
                     }
                 }.start()
@@ -227,11 +220,12 @@ class SettingsActivity : Activity() {
         }
         setContentView(scroll)
 
-        // Load all IMS cities in background
         Thread {
             cities = ImsOnlyFetcher.loadAllCities().sortedBy { it.name }
             runOnUiThread {
-                statusText.text = "נטענו ${cities.size} ערים רשמיות מהשירות המטאורולוגי."
+                if (statusText.text.startsWith("טוען")) {
+                    statusText.text = "נטענו ${cities.size} ערים רשמיות מהשירות המטאורולוגי."
+                }
             }
         }.start()
     }

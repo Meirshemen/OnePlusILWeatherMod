@@ -11,8 +11,8 @@ android {
         applicationId = "com.meir.oneplusilweather"
         minSdk = 29
         targetSdk = 34
-        versionCode = 4
-        versionName = "2.2-IMS"
+        versionCode = 8
+        versionName = "2.6-IMS"
     }
 
     signingConfigs {
