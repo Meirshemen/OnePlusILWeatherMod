@@ -52,7 +52,7 @@ class SettingsActivity : Activity() {
         root.addView(title)
 
         val subtitle = TextView(this).apply {
-            text = "גרסה 2.1-IMS • השירות המטאורולוגי הישראלי בלבד"
+            text = "גרסה 2.2-IMS • השירות המטאורולוגי הישראלי בלבד"
             textSize = 13f
             setTextColor(Color.parseColor("#AAAAAA"))
             setPadding(0, 0, 0, px(20))
@@ -211,7 +211,7 @@ class SettingsActivity : Activity() {
                             val range = if (today != null) "${today.minTemp}°–${today.maxTemp}°" else ""
                             statusText.text = "הצלחה! ${forecast.cityName}: כעת ${forecast.currentTemp}° ($range) | ימים: ${forecast.daily.size}"
                         } else {
-                            statusText.text = "שגיאה במשיכת נתונים מ-IMS. בדוק חיבור אינטרנט."
+                            statusText.text = "שגיאה מ-IMS: ${ImsOnlyFetcher.lastError ?: "לא ידוע"}"
                         }
                     }
                 }.start()

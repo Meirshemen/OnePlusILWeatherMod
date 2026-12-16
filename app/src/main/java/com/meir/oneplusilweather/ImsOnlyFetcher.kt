@@ -42,6 +42,9 @@ object ImsOnlyFetcher {
     @Volatile
     private var lastForecast: Pair<Long, ImsForecast>? = null
 
+    @Volatile
+    var lastError: String? = null
+
     private const val CACHE_TTL_MS = 10 * 60 * 1000L
 
     fun loadAllCities(): List<ImsCity> {
@@ -121,68 +124,86 @@ object ImsOnlyFetcher {
     }
 
     private fun fetchForCity(city: ImsCity): ImsForecast? {
-        val url = URL("https://ims.gov.il/he/full_forecast_data/${city.id}")
-        val conn = (url.openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 8000
-            readTimeout = 8000
-            setRequestProperty("User-Agent", "Mozilla/5.0 (Android 15; Mobile)")
-            setRequestProperty("Accept", "application/json")
-        }
+        lastError = null
+        val endpoints = listOf(
+            "https://ims.gov.il/he/forecast_data/${city.id}",
+            "https://ims.gov.il/he/full_forecast_data/${city.id}"
+        )
 
-        return try {
-            if (conn.responseCode != 200) return null
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            val parsed = parseImsJson(city, body)
-            if (parsed != null) {
-                lastForecast = System.currentTimeMillis() to parsed
+        for (endpoint in endpoints) {
+            var conn: HttpURLConnection? = null
+            try {
+                val url = URL(endpoint)
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 8000
+                    readTimeout = 8000
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Android 15; Mobile)")
+                    setRequestProperty("Accept", "application/json")
+                }
+                val code = conn.responseCode
+                if (code != 200) {
+                    lastError = "HTTP $code ($endpoint)"
+                    continue
+                }
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val parsed = parseImsJson(city, body)
+                if (parsed != null && (parsed.daily.isNotEmpty() || parsed.hourly.isNotEmpty())) {
+                    lastForecast = System.currentTimeMillis() to parsed
+                    lastError = null
+                    return parsed
+                } else {
+                    lastError = "JSON parse empty ($endpoint)"
+                }
+            } catch (e: Exception) {
+                lastError = "${e.javaClass.simpleName}: ${e.message}"
+            } finally {
+                conn?.disconnect()
             }
-            parsed
-        } catch (_: Exception) {
-            null
-        } finally {
-            conn.disconnect()
         }
+        return null
     }
 
     private fun parseImsJson(city: ImsCity, jsonStr: String): ImsForecast? {
         val root = JSONObject(jsonStr)
         val data = root.optJSONObject("data") ?: return null
-        val forecastData = data.optJSONObject("forecast_data") ?: return null
+        // IMS /he/forecast_data/{id} puts date keys directly under "data",
+        // while some endpoints nest them under "forecast_data"
+        val forecastData = data.optJSONObject("forecast_data") ?: data
 
         val dailyList = mutableListOf<ImsDailyItem>()
         val hourlyList = mutableListOf<ImsHourlyItem>()
 
-        val dates = forecastData.keys().asSequence().toList().sorted()
+        val dates = forecastData.keys().asSequence()
+            .filter { it.matches(Regex("\d{4}-\d{2}-\d{2}")) }
+            .toList()
+            .sorted()
+
         for (date in dates) {
             val dayObj = forecastData.optJSONObject(date) ?: continue
 
             dayObj.optJSONObject("daily")?.let { d ->
-                dailyList.add(
-                    ImsDailyItem(
-                        date = date,
-                        minTemp = d.optString("minimum_temperature", "0").toDoubleOrNull()?.toInt() ?: 0,
-                        maxTemp = d.optString("maximum_temperature", "0").toDoubleOrNull()?.toInt() ?: 0,
-                        weatherCode = d.optString("weather_code", "1250").toIntOrNull() ?: 1250
-                    )
-                )
+                val minT = d.optString("minimum_temperature", d.optString("min_temp", "0"))
+                    .toDoubleOrNull()?.toInt() ?: 0
+                val maxT = d.optString("maximum_temperature", d.optString("max_temp", "0"))
+                    .toDoubleOrNull()?.toInt() ?: 0
+                val wCode = d.optString("weather_code", "1250").toIntOrNull() ?: 1250
+                dailyList.add(ImsDailyItem(date, minT, maxT, wCode))
             }
 
             dayObj.optJSONObject("hourly")?.let { hMap ->
                 val hours = hMap.keys().asSequence().toList().sorted()
                 for (hour in hours) {
                     val h = hMap.optJSONObject(hour) ?: continue
-                    hourlyList.add(
-                        ImsHourlyItem(
-                            hour = "$date $hour",
-                            temp = h.optString("temperature", "0").toDoubleOrNull()?.toInt() ?: 0,
-                            weatherCode = h.optString("weather_code", "1250").toIntOrNull() ?: 1250,
-                            rainMm = h.optString("rain", "0").toDoubleOrNull() ?: 0.0
-                        )
-                    )
+                    val temp = h.optString("temperature", "0").toDoubleOrNull()?.toInt() ?: 0
+                    val wCode = h.optString("weather_code", "1250").toIntOrNull() ?: 1250
+                    val rain = h.optString("rain", "0").toDoubleOrNull() ?: 0.0
+                    hourlyList.add(ImsHourlyItem("$date $hour", temp, wCode, rain))
                 }
             }
         }
+
+        if (dailyList.isEmpty() && hourlyList.isEmpty()) return null
 
         val current = hourlyList.firstOrNull()
         val today = dailyList.firstOrNull()
