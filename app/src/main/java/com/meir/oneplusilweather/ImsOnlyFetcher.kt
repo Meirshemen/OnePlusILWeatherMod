@@ -175,7 +175,7 @@ object ImsOnlyFetcher {
         val hourlyList = mutableListOf<ImsHourlyItem>()
 
         val dates = forecastData.keys().asSequence()
-            .filter { it.matches(Regex("\d{4}-\d{2}-\d{2}")) }
+            .filter { it.matches(Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")) }
             .toList()
             .sorted()
 
