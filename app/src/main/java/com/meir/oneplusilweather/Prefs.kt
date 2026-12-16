@@ -10,6 +10,7 @@ object Prefs {
 
     const val KEY_ENABLED = "ims_enabled"
     const val KEY_CITY_ID = "ims_city_id" // -1 = Auto by coordinates
+    const val KEY_CITY_NAME = "ims_city_name"
     const val KEY_DEBUG_LOG = "ims_debug_log"
 
     @Suppress("DEPRECATION")

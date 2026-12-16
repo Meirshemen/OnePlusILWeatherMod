@@ -42,7 +42,7 @@ object ImsOnlyFetcher {
     @Volatile
     private var lastForecast: Pair<Long, ImsForecast>? = null
 
-    private const val CACHE_TTL_MS = 10 * 60 * 1000L // 10 minutes
+    private const val CACHE_TTL_MS = 10 * 60 * 1000L
 
     fun loadAllCities(): List<ImsCity> {
         cachedCities?.let { if (it.isNotEmpty()) return it }

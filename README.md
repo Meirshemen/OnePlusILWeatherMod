@@ -1,6 +1,7 @@
-# OnePlusILWeatherMod (IMS Only v2.0)
+# OnePlusILWeatherMod (IMS Only v2.1)
 
-Full LSPosed module for `net.oneplus.weather` and `com.coloros.weather.service`:
-- Settings UI accessible from LSPosed Manager (gear icon) or launcher
-- Dynamic loading of all 175 official IMS locations (`ims.gov.il/he/locations_info`)
-- Live forecast injection via `HttpURLConnection` & `OkHttp` interception (`JsonPatcher`)
+LSPosed module for `net.oneplus.weather` and `com.coloros.weather.service`:
+- Fixed signing keystore (`app/module.jks`) so updates install in-place without uninstalling
+- Hidden from launcher app drawer (opens only via LSPosed Manager settings icon)
+- High-contrast dark Settings UI with 175 IMS cities selector + live connection test
+- OkHttp 4 / R8-compatible ResponseBody reconstruction (fixes `NoSuchMethodError`)

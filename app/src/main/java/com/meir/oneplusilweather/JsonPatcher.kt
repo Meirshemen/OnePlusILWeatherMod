@@ -6,16 +6,18 @@ import org.json.JSONObject
 object JsonPatcher {
 
     private val CURRENT_TEMP_KEYS = setOf(
-        "temp", "temperature", "currentTemp", "curTemp", "nowTemp", "tmp", "feelsLike", "realFeel"
+        "temp", "temperature", "currentTemp", "curTemp", "nowTemp", "tmp",
+        "feelsLike", "realFeel", "currentTemperature", "tem"
     )
     private val MAX_TEMP_KEYS = setOf(
-        "high", "maxTemp", "tempMax", "temperatureMax", "highTemp", "maxTemperature", "dayTemp"
+        "high", "maxTemp", "tempMax", "temperatureMax", "highTemp",
+        "maxTemperature", "dayTemp", "temMax", "maxTem"
     )
     private val MIN_TEMP_KEYS = setOf(
-        "low", "minTemp", "tempMin", "temperatureMin", "lowTemp", "minTemperature", "nightTemp"
+        "low", "minTemp", "tempMin", "temperatureMin", "lowTemp",
+        "minTemperature", "nightTemp", "temMin", "minTem"
     )
 
-    /** Patches weather JSON responses in-place with IMS values while keeping original schema intact */
     fun patchWeatherJson(originalJson: String, ims: ImsForecast): String? {
         val trimmed = originalJson.trim()
         if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return null

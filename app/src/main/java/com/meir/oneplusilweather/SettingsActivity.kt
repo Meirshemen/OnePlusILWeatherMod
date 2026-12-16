@@ -1,14 +1,15 @@
 package com.meir.oneplusilweather
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
-import android.view.View
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
+import android.view.Gravity
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
@@ -22,61 +23,179 @@ class SettingsActivity : Activity() {
 
         val prefs = Prefs.getWritablePrefs(this)
         val dp = resources.displayMetrics.density
-        val pad = (20 * dp).toInt()
+        fun px(v: Int) = (v * dp).toInt()
+
+        fun cardBg(): GradientDrawable = GradientDrawable().apply {
+            setColor(Color.parseColor("#1E1E1E"))
+            cornerRadius = px(14).toFloat()
+        }
+
+        fun buttonBg(): GradientDrawable = GradientDrawable().apply {
+            setColor(Color.parseColor("#2962FF"))
+            cornerRadius = px(12).toFloat()
+        }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(pad, pad, pad, pad)
+            setBackgroundColor(Color.parseColor("#121212"))
+            fitsSystemWindows = true
+            setPadding(px(18), px(42), px(18), px(28))
+            layoutDirection = LinearLayout.LAYOUT_DIRECTION_RTL
         }
 
         val title = TextView(this).apply {
-            text = "OnePlus IL Weather (IMS Only)"
-            textSize = 22f
-            setPadding(0, 0, 0, (12 * dp).toInt())
+            text = "OnePlus IL Weather (IMS)"
+            textSize = 24f
+            setTextColor(Color.WHITE)
+            setPadding(0, 0, 0, px(4))
         }
         root.addView(title)
 
+        val subtitle = TextView(this).apply {
+            text = "גרסה 2.1-IMS • השירות המטאורולוגי הישראלי בלבד"
+            textSize = 13f
+            setTextColor(Color.parseColor("#AAAAAA"))
+            setPadding(0, 0, 0, px(20))
+        }
+        root.addView(subtitle)
+
+        // Card 1: Toggles
+        val toggleCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg()
+            setPadding(px(16), px(14), px(16), px(14))
+        }
+
         val enableSwitch = Switch(this).apply {
-            text = "הפעל החלפת תחזית ל-IMS בלבד"
+            text = "הפעל תחזית IMS בלבד"
             textSize = 16f
+            setTextColor(Color.WHITE)
             isChecked = prefs.getBoolean(Prefs.KEY_ENABLED, true)
-            setPadding(0, (8 * dp).toInt(), 0, (16 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setPadding(0, px(6), 0, px(14))
             setOnCheckedChangeListener { _, isChecked ->
                 prefs.edit().putBoolean(Prefs.KEY_ENABLED, isChecked).apply()
             }
         }
-        root.addView(enableSwitch)
-
-        val cityLabel = TextView(this).apply {
-            text = "בחר עיר מ-IMS (או אוטומטי לפי מיקום):"
-            textSize = 15f
-            setPadding(0, (8 * dp).toInt(), 0, (6 * dp).toInt())
-        }
-        root.addView(cityLabel)
-
-        val citySpinner = Spinner(this)
-        root.addView(citySpinner)
+        toggleCard.addView(enableSwitch)
 
         val debugSwitch = Switch(this).apply {
-            text = "רישום לוגים מפורט ב-LSPosed"
+            text = "לוגים מפורטים ב-LSPosed"
             textSize = 15f
+            setTextColor(Color.parseColor("#DDDDDD"))
             isChecked = prefs.getBoolean(Prefs.KEY_DEBUG_LOG, true)
-            setPadding(0, (18 * dp).toInt(), 0, (16 * dp).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setPadding(0, px(6), 0, px(6))
             setOnCheckedChangeListener { _, isChecked ->
                 prefs.edit().putBoolean(Prefs.KEY_DEBUG_LOG, isChecked).apply()
             }
         }
-        root.addView(debugSwitch)
+        toggleCard.addView(debugSwitch)
+        root.addView(toggleCard)
+
+        // Card 2: City Picker
+        val cityCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg()
+            setPadding(px(16), px(14), px(16), px(14))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = px(14) }
+        }
+
+        val cityHeader = TextView(this).apply {
+            text = "עיר ב-IMS"
+            textSize = 14f
+            setTextColor(Color.parseColor("#AAAAAA"))
+        }
+        cityCard.addView(cityHeader)
+
+        val savedCityName = prefs.getString(Prefs.KEY_CITY_NAME, "אוטומטי (לפי מיקום)") ?: "אוטומטי (לפי מיקום)"
+        val selectedCityText = TextView(this).apply {
+            text = savedCityName
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            setPadding(0, px(4), 0, px(12))
+        }
+        cityCard.addView(selectedCityText)
+
+        val pickCityBtn = Button(this).apply {
+            text = "בחר עיר מרשימת IMS..."
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            background = buttonBg()
+            isAllCaps = false
+            setPadding(px(12), px(10), px(12), px(10))
+            setOnClickListener {
+                if (cities.isEmpty()) {
+                    Toast.makeText(this@SettingsActivity, "רשימת הערים עדיין נטענת...", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val labels = arrayOf("אוטומטי (לפי מיקום)") + cities.map { "${it.name} (#${it.id})" }.toTypedArray()
+                AlertDialog.Builder(this@SettingsActivity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle("בחר עיר מהשירות המטאורולוגי")
+                    .setItems(labels) { _, which ->
+                        if (which == 0) {
+                            prefs.edit()
+                                .putInt(Prefs.KEY_CITY_ID, -1)
+                                .putString(Prefs.KEY_CITY_NAME, "אוטומטי (לפי מיקום)")
+                                .apply()
+                            selectedCityText.text = "אוטומטי (לפי מיקום)"
+                        } else {
+                            val chosen = cities[which - 1]
+                            val label = "${chosen.name} (#${chosen.id})"
+                            prefs.edit()
+                                .putInt(Prefs.KEY_CITY_ID, chosen.id)
+                                .putString(Prefs.KEY_CITY_NAME, label)
+                                .apply()
+                            selectedCityText.text = label
+                        }
+                        Toast.makeText(
+                            this@SettingsActivity,
+                            "נשמר! בצע עצירה כפויה לאפליקציית מזג האוויר לרענון.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    .show()
+            }
+        }
+        cityCard.addView(pickCityBtn)
+        root.addView(cityCard)
+
+        // Card 3: Live Test & Status
+        val testCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg()
+            setPadding(px(16), px(14), px(16), px(14))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = px(14) }
+        }
 
         val statusText = TextView(this).apply {
             text = "טוען רשימת ערים מ-IMS..."
             textSize = 14f
-            setPadding(0, (10 * dp).toInt(), 0, (14 * dp).toInt())
+            setTextColor(Color.parseColor("#80D8FF"))
+            gravity = Gravity.START
+            setPadding(0, 0, 0, px(12))
         }
-        root.addView(statusText)
+        testCard.addView(statusText)
 
         val testBtn = Button(this).apply {
-            text = "בדיקת חיבור ומשיכת תחזית מ-IMS"
+            text = "בדיקת חיבור ומשיכת תחזית חיה"
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            background = buttonBg()
+            isAllCaps = false
+            setPadding(px(12), px(10), px(12), px(10))
             setOnClickListener {
                 statusText.text = "מושך תחזית חיה מ-IMS..."
                 val selectedCityId = prefs.getInt(Prefs.KEY_CITY_ID, -1)
@@ -84,7 +203,7 @@ class SettingsActivity : Activity() {
                     val forecast = if (selectedCityId > 0) {
                         ImsOnlyFetcher.fetchForecastByCityId(selectedCityId)
                     } else {
-                        ImsOnlyFetcher.fetchForecast(32.0834, 34.8344) // Bnei Brak default for test
+                        ImsOnlyFetcher.fetchForecast(32.0834, 34.8344)
                     }
                     runOnUiThread {
                         if (forecast != null) {
@@ -98,40 +217,21 @@ class SettingsActivity : Activity() {
                 }.start()
             }
         }
-        root.addView(testBtn)
+        testCard.addView(testBtn)
+        root.addView(testCard)
 
-        val scroll = ScrollView(this).apply { addView(root) }
+        val scroll = ScrollView(this).apply {
+            setBackgroundColor(Color.parseColor("#121212"))
+            isFillViewport = true
+            addView(root)
+        }
         setContentView(scroll)
 
-        // Load IMS cities asynchronously for the spinner
+        // Load all IMS cities in background
         Thread {
             cities = ImsOnlyFetcher.loadAllCities().sortedBy { it.name }
-            val labels = mutableListOf("אוטומטי (לפי קואורדינטות)")
-            labels.addAll(cities.map { "${it.name} (#${it.id})" })
-
-            val savedId = prefs.getInt(Prefs.KEY_CITY_ID, -1)
-            val selectedIndex = if (savedId == -1) 0 else {
-                val idx = cities.indexOfFirst { it.id == savedId }
-                if (idx >= 0) idx + 1 else 0
-            }
-
             runOnUiThread {
                 statusText.text = "נטענו ${cities.size} ערים רשמיות מהשירות המטאורולוגי."
-                val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, labels)
-                citySpinner.adapter = adapter
-                citySpinner.setSelection(selectedIndex, false)
-                citySpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-                    override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                        val newCityId = if (pos == 0) -1 else cities[pos - 1].id
-                        prefs.edit().putInt(Prefs.KEY_CITY_ID, newCityId).apply()
-                        Toast.makeText(
-                            this@SettingsActivity,
-                            "נשמר! בצע עצירה כפויה לאפליקציית מזג האוויר לרענון.",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                    override fun onNothingSelected(parent: AdapterView<*>?) {}
-                }
             }
         }.start()
     }

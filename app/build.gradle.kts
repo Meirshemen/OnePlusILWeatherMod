@@ -11,13 +11,26 @@ android {
         applicationId = "com.meir.oneplusilweather"
         minSdk = 29
         targetSdk = 34
-        versionCode = 2
-        versionName = "2.0-IMS"
+        versionCode = 3
+        versionName = "2.1-IMS"
+    }
+
+    signingConfigs {
+        create("fixed") {
+            storeFile = file("module.jks")
+            storePassword = "OnePlusILWeather2026"
+            keyAlias = "oneplusilweather"
+            keyPassword = "OnePlusILWeather2026"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("fixed")
+        }
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("fixed")
         }
     }
 
